@@ -372,9 +372,15 @@ to `make test-e2e` or exported in your shell:
 | `IMAGE_OPERATOR` | `localhost:5005/redkey-operator:$(VERSION)` | Operator image loaded into Kind and deployed by the suite. |
 | `IMAGE_ROBIN` | `localhost:5005/redkey-robin:$(ROBIN_VERSION)` | Robin image used by the operator when creating Robin deployments. |
 | `REDIS_IMAGE` | `redis:8.10` | Redis image for cluster nodes. |
+| `REDIS_IMAGE_UPGRADE` | `redis:8.10-alpine` | Alternate image for all image-upgrade scenarios, including authentication tests. |
 | `CERT_MANAGER_INSTALL_SKIP` | *(unset)* | Set to `true` to skip CertManager installation (if already present). |
 | `OPERATOR_DEPLOY_SKIP` | *(unset)* | Set to `true` to skip operator deployment (if already deployed manually). |
 | `LABEL` | *(unset)* | Ginkgo label filter to run a subset of specs (e.g. `creation`, `helm`, `health`). |
+
+The default base and upgrade images stay on the same Redis minor version.
+The Alpine variant exercises image replacement without picking up incompatible
+defaults from a floating major tag such as `redis:8-alpine`. When overriding
+`REDIS_IMAGE`, also set a compatible `REDIS_IMAGE_UPGRADE` if necessary.
 
 #### Resource optimization
 
