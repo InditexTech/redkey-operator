@@ -1,0 +1,20 @@
+docs/observability.md
+  h_daebd220e3f9d7 175,267
+docs/operator-guide/cluster-metrics.md
+  h_daebd220e3f9d7 280-281,284-299,381
+docs/operator-guide/robin-optimizations.md
+  h_daebd220e3f9d7 56
+hack/observability/dashboards/redkey-instance.json
+  h_daebd220e3f9d7 595-601,607-620,628,635-636,642,648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "80fc6e8423ca47a5de9e5bbb5c0e95b841495584",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
