@@ -592,11 +592,32 @@
           "instant": true,
           "range": false,
           "refId": "A"
+        },
+        {
+          "expr": "redkey_node_slots_count{job=~\"$job\", cluster=~\"$cluster\"}",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "B"
         }
       ],
       "title": "Node Info Table",
       "type": "table",
       "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "exclude": {
+              "names": [
+                "__name__"
+              ]
+            }
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
         {
           "id": "organize",
           "options": {
@@ -604,25 +625,27 @@
               "Metric": true,
               "Time": true,
               "Value": true,
+              "Value #A": true,
               "__name__": true,
               "cluster": true,
               "job": true,
               "namespace": true,
               "instanceId": true,
               "nodeId": true,
-              "primaryId": true
+              "primaryId": true,
+              "slots": true
             },
             "indexByName": {
               "nodeIp": 0,
               "role": 1,
               "state": 2,
-              "slots": 3
+              "Value #B": 3
             },
             "renameByName": {
               "nodeIp": "Node IP",
               "role": "Role",
               "state": "State",
-              "slots": "Slots"
+              "Value #B": "Slots"
             }
           }
         }

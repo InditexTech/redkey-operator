@@ -277,10 +277,26 @@ Cluster INFO metrics are only collected in cluster mode; standalone Redkeys do n
 Each node entry from the selected seed node's `CLUSTER NODES` output is exposed as:
 
 ```
-redkey_nodes_metrics{cluster="my-cluster",namespace="redis-prod",nodeId="abc123",nodeIp="10.0.0.1",role="master",slots="0-5460",primaryId="-",state="connected",...} <current_timestamp>
+redkey_nodes_metrics{cluster="my-cluster",namespace="redis-prod",nodeId="abc123",nodeIp="10.0.0.1",role="master",primaryId="-",state="connected",...} <current_timestamp>
+redkey_node_slots_count{cluster="my-cluster",namespace="redis-prod",nodeId="abc123",nodeIp="10.0.0.1",role="master",primaryId="-",state="connected",...} 5461
 ```
 
-This metric also uses `SetToCurrentTime()`, so its value represents the last successful collection timestamp for that node entry.
+`redkey_nodes_metrics` uses `SetToCurrentTime()`, so its value represents the last successful collection timestamp for that node entry.
+
+`redkey_node_slots_count` is a gauge with the number of hash slots owned by that
+node, using the same labels as `redkey_nodes_metrics`. Inclusive ranges and
+individual slots contribute to the count; migration/import markers do not.
+Nodes with no assigned slots, including ordinary replicas, expose `0`.
+If an ownership entry cannot be parsed, Robin logs a warning, removes any previous
+slot-count sample for that node, and continues exposing its metadata. A missing
+count must not be interpreted as zero.
+
+The raw `slots` label is no longer exported: fragmented ownership can make its
+value exceed metrics-backend label limits. Consumers that used that label must
+migrate to the numeric gauge; role/state queries and the configured infrastructure
+label `slot` (singular) are unchanged. The gauge measures assigned hash slots, not
+keys, memory usage, or request load. No range-count metric is exported.
+Both node metrics are only collected in cluster mode.
 
 ### Cluster Health Metrics
 
@@ -362,7 +378,7 @@ Some metrics add extra labels depending on their scope:
 | ------------- | ----------------- |
 | Node-scoped `INFO` and keyspace metrics | `instanceId` |
 | Keyspace metrics | `database` |
-| `redkey_nodes_metrics` | `nodeId`, `nodeIp`, `role`, `slots`, `primaryId`, `state` |
+| `redkey_nodes_metrics`, `redkey_node_slots_count` | `nodeId`, `nodeIp`, `role`, `primaryId`, `state` |
 | `redkey_cluster_info` | `cluster_state` |
 
 Cluster-scoped health gauges such as `redkey_cluster_healthy` do not include `instanceId` because they describe the cluster as a whole.

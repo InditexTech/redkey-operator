@@ -172,7 +172,7 @@ This dashboard monitors the Redis clusters managed by Robin — cluster health, 
 | ------- | ------ |
 | **Cluster Overview** | Healthy, membership OK, slots covered, balanced, known nodes, cluster size, check errors, check warnings |
 | **Cluster Topology** | Primaries count, replicas count, disconnected nodes |
-| **Redis Version & Node Topology** | Node info table (IP, role, state, slots), Redis version table per instance |
+| **Redis Version & Node Topology** | Node info table (IP, role, state, numeric slot count), Redis version table per instance |
 | **Keyspace** | Keys per node, keys with TTL (expires), average TTL (`redkey_keyspace_keys` / `_expires` / `_avg_ttl`, per `database`) |
 | **Operations & Commands** | Row 1: commands count (`increase`), commands/sec rate, connected clients. Row 2: keyspace hits / evicted / expired counts (`increase`). Row 3: keyspace hit ratio, evicted keys rate, expired keys rate |
 | **Persistence (AOF)** | AOF size base vs current per node (`redkey_aof_base_size`, `redkey_aof_current_size`) |
@@ -264,7 +264,7 @@ The PodMonitor selects pods with the label `redkey.inditex.dev/component: robin`
 Robin exposes metrics with the `redkey_` prefix:
 - **Redis INFO metrics** — `redkey_connected_clients`, `redkey_used_memory_rss`, `redkey_maxmemory`, `redkey_total_commands_processed`, `redkey_used_cpu_sys`, `redkey_used_cpu_user`, `redkey_keyspace_hits`, `redkey_keyspace_misses`, `redkey_evicted_keys`, `redkey_expired_keys`, `redkey_total_net_input_bytes`, `redkey_total_net_output_bytes`, `redkey_mem_aof_buffer`
 - **Cluster health metrics** — `redkey_cluster_healthy`, `redkey_cluster_membership_ok`, `redkey_cluster_slots_covered_ok`, `redkey_cluster_balanced_ok`, `redkey_cluster_check_errors`, `redkey_cluster_check_warnings`
-- **Cluster node metrics** — `redkey_nodes_metrics` (per-node with role, slots, state labels)
+- **Cluster node metrics** — `redkey_nodes_metrics` (per-node metadata with role and state labels) and `redkey_node_slots_count` (assigned hash-slot count with the same labels)
 - **Cluster info metrics** — `redkey_cluster_info` (`cluster_state` label) and one `redkey_cluster_info_<field>` gauge per numeric `CLUSTER INFO` field (e.g., `redkey_cluster_info_cluster_known_nodes`)
 
 ### Managed Redkey Fleet metrics
