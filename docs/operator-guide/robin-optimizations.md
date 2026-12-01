@@ -53,7 +53,7 @@ Root causes were identified via pprof profiling and code review.
 
 **Problem:** `processClusterNodes()` called `ResetMetricByName()` on every 30s cycle, then re-registered all node metrics. Each reset+re-register allocated new Gauge objects.
 
-**Fix:** Track a node fingerprint (ID+IP+Flags+Slots+Primary+State). Only reset metrics when the fingerprint changes (node added, removed, or role changed). Under steady state, no resets occur.
+**Fix:** Track a node fingerprint (ID+IP+Flags+Primary+State). Only reset the metadata and slot-count metrics when the fingerprint changes (node added, removed, or labels changed). Slot ownership is exposed as the numeric `redkey_node_slots_count` gauge, not a label, so ownership changes update the count without resetting either metric.
 
 **Files:** `internal/metrics/collector.go` — `lastClusterNodeIDs` field, fingerprint comparison in `processClusterNodes()`
 
