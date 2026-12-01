@@ -7,7 +7,6 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -53,13 +52,6 @@ var _ = Describe("Authentication and Upgrade", Ordered, Label("auth", "upgrade")
 	AfterEach(func() {
 		framework.CollectDebugInfoOnFailure(k8sClient, clusterNs)
 	})
-
-	getImageForUpgrade := func() string {
-		if img := os.Getenv("REDIS_IMAGE_UPGRADE"); img != "" {
-			return img
-		}
-		return "redis:8-alpine"
-	}
 
 	//nolint:dupl // shared utility closure, cannot extract from Describe block
 	updateClusterImage := func(clusterName, newImage string) {
@@ -249,7 +241,7 @@ var _ = Describe("Authentication and Upgrade", Ordered, Label("auth", "upgrade")
 		})
 
 		It("should upgrade the Redis image while preserving auth and data", func() {
-			newImage := getImageForUpgrade()
+			newImage := getRedisUpgradeImage()
 
 			By("triggering the image upgrade")
 			updateClusterImage(clusterName, newImage)
@@ -315,7 +307,7 @@ var _ = Describe("Authentication and Upgrade", Ordered, Label("auth", "upgrade")
 		})
 
 		It("should perform fast upgrade while maintaining auth", func() {
-			newImage := getImageForUpgrade()
+			newImage := getRedisUpgradeImage()
 
 			By("triggering the fast upgrade")
 			updateClusterImage(clusterName, newImage)
@@ -373,7 +365,7 @@ var _ = Describe("Authentication and Upgrade", Ordered, Label("auth", "upgrade")
 		})
 
 		It("should enable auth and upgrade image simultaneously", func() {
-			newImage := getImageForUpgrade()
+			newImage := getRedisUpgradeImage()
 
 			By("changing auth and image in one update")
 			updateClusterAuthAndImage(clusterName, secretName, newImage)
@@ -454,7 +446,7 @@ var _ = Describe("Authentication and Upgrade", Ordered, Label("auth", "upgrade")
 		})
 
 		It("should upgrade image preserving auth, replicas, and data", func() {
-			newImage := getImageForUpgrade()
+			newImage := getRedisUpgradeImage()
 
 			By("triggering the image upgrade")
 			updateClusterImage(clusterName, newImage)
