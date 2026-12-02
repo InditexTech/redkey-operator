@@ -7,8 +7,11 @@ package integration_test
 import (
 	"context"
 	"sort"
+	"time"
 
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -120,12 +123,25 @@ func deleteCluster(ctx context.Context, name, namespace string) { //nolint:unpar
 	cluster := &redisv1.Redkey{}
 	nn := types.NamespacedName{Name: name, Namespace: namespace}
 	if err := k8sClient.Get(ctx, nn, cluster); err == nil {
+		// envtest has no workload controllers or GC. Remove their simulated
+		// workloads explicitly, then exercise the Operator's actual finalizer.
+		for _, obj := range []client.Object{&appsv1.Deployment{}, &appsv1.StatefulSet{}} {
+			ExpectWithOffset(1, k8sClient.DeleteAllOf(ctx, obj, client.InNamespace(namespace),
+				client.MatchingLabels{clusterLabel: name},
+				client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		}
 		ExpectWithOffset(1, k8sClient.Delete(ctx, cluster)).To(Succeed())
+		EventuallyWithOffset(1, func(g Gomega) {
+			reconcileCluster(ctx, nn)
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, nn, &redisv1.Redkey{}))).To(BeTrue())
+		}, 5*time.Second, 100*time.Millisecond).Should(Succeed())
+	} else {
+		ExpectWithOffset(1, client.IgnoreNotFound(err)).To(Succeed())
 	}
 
 	// Clean up any configs not garbage-collected (envtest doesn't run GC)
 	configs := listConfigs(ctx, name, namespace)
 	for i := range configs {
-		_ = k8sClient.Delete(ctx, &configs[i])
+		ExpectWithOffset(1, client.IgnoreNotFound(k8sClient.Delete(ctx, &configs[i]))).To(Succeed())
 	}
 }

@@ -7,6 +7,7 @@ package framework
 import (
 	"fmt"
 	"os/exec"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive,staticcheck
 
@@ -42,6 +43,16 @@ func HelmUninstall(releaseName, namespace string) error {
 		return fmt.Errorf("helm uninstall %s: %w", releaseName, err)
 	}
 	_, _ = fmt.Fprintf(GinkgoWriter, "Helm release %s uninstalled from namespace %s\n", releaseName, namespace)
+	return nil
+}
+
+// HelmUninstallAndWait waits for release resources, including custom-resource finalizers.
+func HelmUninstallAndWait(releaseName, namespace string, timeout time.Duration) error {
+	cmd := exec.Command("helm", "uninstall", releaseName, "--namespace", namespace,
+		"--wait", "--cascade", "foreground", "--timeout", timeout.String())
+	if _, err := utils.Run(cmd); err != nil {
+		return fmt.Errorf("waiting for helm uninstall %s: %w", releaseName, err)
+	}
 	return nil
 }
 

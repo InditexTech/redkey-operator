@@ -555,6 +555,16 @@ func (in *RedkeySpec) DeepCopyInto(out *RedkeySpec) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.DeletePVCOnScaleDown != nil {
+		in, out := &in.DeletePVCOnScaleDown, &out.DeletePVCOnScaleDown
+		*out = new(bool)
+		**out = **in
+	}
+	if in.DeletePVCOnDeletion != nil {
+		in, out := &in.DeletePVCOnDeletion, &out.DeletePVCOnDeletion
+		*out = new(bool)
+		**out = **in
+	}
 	in.Robin.DeepCopyInto(&out.Robin)
 	if in.PurgeKeysOnRebalance != nil {
 		in, out := &in.PurgeKeysOnRebalance, &out.PurgeKeysOnRebalance

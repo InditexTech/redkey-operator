@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL S.A. (INDITEX S.A.)
+# SPDX-License-Identifier: Apache-2.0
+
+suite: PVC policy wiring
+templates:
+  - redkey.yaml
+tests:
+  - it: renders independent defaults
+    asserts:
+      - equal:
+          path: spec.deletePVC
+          value: false
+      - equal:
+          path: spec.deletePVCOnScaleDown
+          value: false
+      - equal:
+          path: spec.deletePVCOnDeletion
+          value: true
+  - it: preserves false policies and the deprecated global switch
+    set:
+      deletePVC: true
+      deletePVCOnScaleDown: false
+      deletePVCOnDeletion: false
+    asserts:
+      - equal:
+          path: spec.deletePVC
+          value: true
+      - equal:
+          path: spec.deletePVCOnScaleDown
+          value: false
+      - equal:
+          path: spec.deletePVCOnDeletion
+          value: false
+  - it: supports independent scale-down deletion and CR retention
+    set:
+      ephemeral: false
+      storage: 100Mi
+      purgeKeysOnRebalance: false
+      deletePVCOnScaleDown: true
+      deletePVCOnDeletion: false
+    asserts:
+      - equal:
+          path: spec.purgeKeysOnRebalance
+          value: false
+      - equal:
+          path: spec.deletePVCOnScaleDown
+          value: true
+      - equal:
+          path: spec.deletePVCOnDeletion
+          value: false

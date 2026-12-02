@@ -151,7 +151,7 @@ spec:
 | `resources` | Pod resource requirements |
 | `auth` | Secret reference for authentication |
 | `labels` | Additional pod labels |
-| `deletePVC` | PVC deletion policy |
+| `deletePVC` | Effective scale-down PVC policy resolved by the Operator; CR deletion uses the Operator finalizer |
 | `purgeKeysOnRebalance` | Fast upgrade strategy (ephemeral only) |
 | `override` | StatefulSet and Service template overrides |
 | `pdb` | PodDisruptionBudget configuration |
@@ -262,11 +262,19 @@ Before processing the selected config, Robin looks ahead at the configs queued a
 
 The jump ignores `skipIfSuperseded` and is not limited to topology-only changes. Scaling to zero deletes every cluster object, so applying the intermediate changes first adds no value.
 
+In this flow, `RedkeyConfig.spec.deletePVC` is the effective scale-down policy
+(`Redkey.spec.deletePVC OR Redkey.spec.deletePVCOnScaleDown`). The independent
+CR-deletion policy is not part of RedkeyConfig.
+
 If the selected config is already `InProgress`, it is only superseded when scaling to zero discards the cluster data: the cluster is ephemeral, or the scale-to-zero config has `deletePVC: true`. This makes the jump an escape hatch for a config wedged `InProgress`. For example, an upgrade to a non-existent image never completes, but setting `primaries: 0` afterwards recovers the cluster.
 
 Storage clusters that keep their PVCs (`deletePVC: false`, the default) never abandon an `InProgress` operation: Robin waits for it to finish before scaling to zero. Cutting an upgrade or a scaling operation midway could leave slots on nodes that are not recreated, or partially drained primaries, and that persisted state could not be restored when scaling back up from zero. `Pending` configs are still superseded, since they have not touched the cluster.
 
-To recover a wedged storage cluster by scaling it to zero, set `primaries: 0` **and** `deletePVC: true` in the same update. This deletes the cluster data. While a scale-to-zero config is pending, the Operator does not create new configs, so changing `deletePVC` in a later update has no effect.
+To recover a wedged storage cluster by scaling it to zero, set `primaries: 0` **and**
+`deletePVCOnScaleDown: true` in the same update. The legacy `deletePVC: true` global
+switch also enables this destructive recovery. This deletes the cluster data. While
+a scale-to-zero config is pending, the Operator does not create new configs, so
+changing the scale-down policy in a later update has no effect on that config.
 
 The scale-to-zero config is moved directly to the `ScalingToZero` cluster status, with `InProgress` and `ScalingToZero` written in a single status update. Robin then deletes all cluster objects (and the PVCs when `deletePVC` is `true`) and marks the config `Applied`, whatever state the superseded configs left the cluster in. If a config cannot be marked `Superseded`, Robin retries on the next cycle and never starts an intermediate config.
 

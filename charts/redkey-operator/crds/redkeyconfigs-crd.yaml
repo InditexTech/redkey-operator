@@ -89,8 +89,10 @@ spec:
                     type: string
                 type: object
               deletePVC:
-                description: DeletePVC specifies if the PVC should be deleted when
-                  the cluster is deleted.
+                description: |-
+                  DeletePVC is the effective scale-down policy resolved by the Operator.
+                  It also covers scale-to-zero and temporary nodes removed after an upgrade.
+                  Final Redkey deletion is managed separately by the Operator.
                 type: boolean
               ephemeral:
                 description: Ephemeral indicates whether storage is not persisted

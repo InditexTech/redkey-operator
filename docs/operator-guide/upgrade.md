@@ -123,7 +123,8 @@ coverage or stale-reads during the upgrade:
 
 ## Retained PVCs of the extra nodes
 
-With `deletePVC: false` (the default) the PVCs of the extra ordinals are retained when the
+With both `deletePVC: false` and `deletePVCOnScaleDown: false` (the defaults), the PVCs
+of the extra ordinals are retained when the
 StatefulSet is scaled back down at the end of an upgrade, and the next upgrade re-creates the
 extra pods on those same volumes. The extra primary ends every upgrade demoted to a replica of
 node 0 (its slots all moved back to the empty node 0), and Redis persists that identity in

@@ -91,7 +91,7 @@ func (r *RedkeyReconciler) createNewConfig(ctx context.Context, cluster *redisv1
 			Auth:                 cluster.Spec.Auth,
 			Labels:               cluster.Spec.Labels,
 			Annotations:          cluster.Spec.Annotations,
-			DeletePVC:            cluster.Spec.DeletePVC,
+			DeletePVC:            new(cluster.Spec.ShouldDeletePVCOnScaleDown()),
 			PurgeKeysOnRebalance: cluster.Spec.PurgeKeysOnRebalance,
 			Override:             cluster.Spec.Override,
 			Pdb:                  cluster.Spec.Pdb,

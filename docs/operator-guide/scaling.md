@@ -210,7 +210,8 @@ or as a building block for external autoscalers.
 
 ### Hibernation (storage clusters)
 
-For **storage (non-ephemeral) clusters with `spec.deletePVC: false`**, scaling to zero is a
+For **storage (non-ephemeral) clusters with both `spec.deletePVC: false` and
+`spec.deletePVCOnScaleDown: false`** (the defaults), scaling to zero is a
 **hibernation**: the compute (Redis pods, Robin, StatefulSet, Service, PDB, ConfigMap, RBAC) is
 torn down to free resources, but the **data is preserved** in the PersistentVolumeClaims. The
 cluster is later **woken up** (resumed) by scaling back up to the **same topology** it had before
@@ -218,7 +219,8 @@ hibernating, which remounts the existing volumes and restores the cluster from i
 state. To keep the restore consistent, waking up is locked to that previous topology — see
 [Scale-up-from-zero topology lock](#scale-up-from-zero-topology-lock-storage-clusters).
 
-By contrast, scaling an **ephemeral** cluster (or a storage cluster with `deletePVC: true`) to zero
+By contrast, scaling an **ephemeral** cluster (or a storage cluster with either
+`deletePVC: true` or `deletePVCOnScaleDown: true`) to zero
 is a plain teardown, not hibernation: no data survives and scaling back up creates a fresh cluster.
 
 ### Behaviour
@@ -226,7 +228,7 @@ is a plain teardown, not hibernation: no data survives and scaling back up creat
 | Scenario | Effect |
 | :--- | :--- |
 | **Create with `spec.primaries: 0`** | No-op: the operator creates **nothing** — no Robin, no RBAC, no StatefulSet, no configs. Status is set to `Ready` with `replicas: 0`. |
-| **Scale from >0 to 0** | The operator creates a `RedkeyConfig` with `primaries: 0`. Robin deletes the StatefulSet, Service, ConfigMap, and PDB. If `spec.deletePVC: true`, PVCs are also deleted. Once Robin marks the config as Applied, the operator cleans up Robin's Deployment, RBAC, and all configs. |
+| **Scale from >0 to 0** | The operator creates a `RedkeyConfig` with `primaries: 0`. Robin deletes the StatefulSet, Service, ConfigMap, and PDB. If `spec.deletePVC` or `spec.deletePVCOnScaleDown` is true, PVCs are also deleted. Once Robin marks the config as Applied, the operator cleans up Robin's Deployment, RBAC, and all configs. |
 | **Scale from 0 to >0** | Normal creation path: the operator creates RBAC, Robin Deployment, and a new config. Robin creates all cluster objects from scratch. **For storage (non-ephemeral) clusters** the target topology is constrained — see [Scale-up-from-zero topology lock](#scale-up-from-zero-topology-lock-storage-clusters). |
 
 ### Scale-up-from-zero topology lock (storage clusters)
@@ -291,15 +293,18 @@ kubectl scale redkey my-cluster --replicas=3
 
 When scaling to zero with persistent storage:
 
-- **`spec.deletePVC: false`** (default): PVCs are preserved — this is **hibernation**. Because the
+- **Both `spec.deletePVC` and `spec.deletePVCOnScaleDown` false** (default): PVCs are preserved — this is **hibernation**. Because the
   volumes keep the previous cluster's node/slot metadata, waking up (scaling back up) is **locked to
   the same topology** (same primaries and replicas) via the
   [scale-up-from-zero topology lock](#scale-up-from-zero-topology-lock-storage-clusters), which
   avoids remounting the volumes into an inconsistent layout.
-- **`spec.deletePVC: true`**: Robin deletes all PersistentVolumeClaims. This is a teardown, not
+- **Either `spec.deletePVC` or `spec.deletePVCOnScaleDown` true**: Robin deletes all PersistentVolumeClaims. This is a teardown, not
   hibernation: data is lost and a fresh cluster is created when scaling back up.
 
 ### Status after scale to zero
+
+Deleting the Redkey CR later is separate: `deletePVCOnDeletion` defaults to true and
+removes retained PVCs even after hibernation. See [PVC cleanup policies](delete-pvc.md).
 
 Once the scale-to-zero operation completes:
 

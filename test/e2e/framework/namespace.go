@@ -10,10 +10,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	redkeyv1beta1 "github.com/inditextech/redkey-operator/api/v1beta1"
@@ -54,56 +54,24 @@ func CreateNamespace(ctx context.Context, c client.Client, prefix string) (*core
 	return ns, nil
 }
 
-// DeleteNamespace cleans up Redkey CRs (removing finalizers) and deletes the namespace.
+// DeleteNamespace finalizes Redkeys normally before deleting their namespace.
 func DeleteNamespace(ctx context.Context, c client.Client, ns *corev1.Namespace) error {
 	if ns == nil {
 		return nil
 	}
 
-	// Remove any Redkey CRs so their finalizers don't stall deletion
 	var clusterList redkeyv1beta1.RedkeyList
-	if err := c.List(ctx, &clusterList, &client.ListOptions{Namespace: ns.Name}); err == nil {
-		for i := range clusterList.Items {
-			name := clusterList.Items[i].Name
-			namespace := clusterList.Items[i].Namespace
-
-			// Strip finalizers
-			_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				rc := &redkeyv1beta1.Redkey{}
-				if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, rc); err != nil {
-					return err
-				}
-				rc.Finalizers = nil
-				return c.Update(ctx, rc)
-			})
-
-			// Delete the CR
-			_ = c.Delete(ctx, &redkeyv1beta1.Redkey{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-			})
-		}
+	if err := c.List(ctx, &clusterList, client.InNamespace(ns.Name)); err != nil {
+		return fmt.Errorf("listing Redkeys for namespace cleanup: %w", err)
 	}
-
-	// Also remove finalizers from configs
-	var configList redkeyv1beta1.RedkeyConfigList
-	if err := c.List(ctx, &configList, &client.ListOptions{Namespace: ns.Name}); err == nil {
-		for i := range configList.Items {
-			name := configList.Items[i].Name
-			namespace := configList.Items[i].Namespace
-
-			_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cfg := &redkeyv1beta1.RedkeyConfig{}
-				if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cfg); err != nil {
-					return err
-				}
-				cfg.Finalizers = nil
-				return c.Update(ctx, cfg)
-			})
+	for _, cluster := range clusterList.Items {
+		if err := DeleteRedkey(ctx, c, cluster.Name, ns.Name); err != nil {
+			return err
 		}
 	}
 
 	// Delete namespace
-	if err := c.Delete(ctx, ns); err != nil {
+	if err := client.IgnoreNotFound(c.Delete(ctx, ns)); err != nil {
 		return fmt.Errorf("deleting namespace %s: %w", ns.Name, err)
 	}
 
@@ -111,10 +79,7 @@ func DeleteNamespace(ctx context.Context, c client.Client, ns *corev1.Namespace)
 	err := wait.PollUntilContextTimeout(ctx, namespacePollInterval, namespaceWaitTimeout, true,
 		func(ctx context.Context) (bool, error) {
 			err := c.Get(ctx, types.NamespacedName{Name: ns.Name}, &corev1.Namespace{})
-			if err != nil {
-				return true, nil // gone
-			}
-			return false, nil
+			return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 		})
 	if err != nil {
 		return fmt.Errorf("namespace %s still exists after timeout: %w", ns.Name, err)
@@ -122,54 +87,18 @@ func DeleteNamespace(ctx context.Context, c client.Client, ns *corev1.Namespace)
 	return nil
 }
 
-// DeleteRedkey removes a single Redkey CR and its associated configs from a
-// namespace, stripping finalizers so deletion is not stalled, and waits for the cluster CR to
-// disappear. It is intended for per-Context cleanup in Ordered specs that share a namespace, so
-// that clusters do not accumulate (and starve node CPU) until the whole Describe finishes.
+// DeleteRedkey deletes a Redkey and waits for its real finalization, without bypassing cleanup.
 func DeleteRedkey(ctx context.Context, c client.Client, name, namespace string) error {
-	// Strip finalizers from the cluster's configs first so they don't block CR deletion.
-	var configList redkeyv1beta1.RedkeyConfigList
-	if err := c.List(ctx, &configList,
-		client.InNamespace(namespace),
-		client.MatchingLabels{"redkey.inditex.dev/cluster": name},
-	); err == nil {
-		for i := range configList.Items {
-			cfgName := configList.Items[i].Name
-			_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				cfg := &redkeyv1beta1.RedkeyConfig{}
-				if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: cfgName}, cfg); err != nil {
-					return err
-				}
-				cfg.Finalizers = nil
-				return c.Update(ctx, cfg)
-			})
-			_ = c.Delete(ctx, &redkeyv1beta1.RedkeyConfig{
-				ObjectMeta: metav1.ObjectMeta{Name: cfgName, Namespace: namespace},
-			})
-		}
+	cluster := &redkeyv1beta1.Redkey{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	if err := client.IgnoreNotFound(c.Delete(ctx, cluster)); err != nil {
+		return fmt.Errorf("deleting Redkey %s/%s: %w", namespace, name, err)
 	}
-
-	// Strip the cluster CR's own finalizers, then delete it.
-	_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		rc := &redkeyv1beta1.Redkey{}
-		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, rc); err != nil {
-			return err
-		}
-		rc.Finalizers = nil
-		return c.Update(ctx, rc)
-	})
-	_ = c.Delete(ctx, &redkeyv1beta1.Redkey{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-	})
 
 	// Wait for the cluster CR to disappear so its pods are released before the next Context starts.
 	err := wait.PollUntilContextTimeout(ctx, namespacePollInterval, namespaceWaitTimeout, true,
 		func(ctx context.Context) (bool, error) {
 			err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &redkeyv1beta1.Redkey{})
-			if err != nil {
-				return true, nil // gone
-			}
-			return false, nil
+			return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 		})
 	if err != nil {
 		return fmt.Errorf("redkey %s/%s still exists after timeout: %w", namespace, name, err)

@@ -54,8 +54,21 @@ type RedkeySpec struct {
 
 	// +optional
 	// +kubebuilder:default=false
-	// DeletePVC specifies if the PVC should be deleted when the Redkey is deleted.
+	// DeletePVC forces PVC deletion on both scale-down and Redkey deletion when true.
+	// Deprecated: use DeletePVCOnScaleDown and DeletePVCOnDeletion instead.
 	DeletePVC *bool `json:"deletePVC"`
+
+	// +optional
+	// +kubebuilder:default=false
+	// DeletePVCOnScaleDown deletes PVCs of removed nodes, including scale-to-zero
+	// and temporary nodes removed after an upgrade. DeletePVC=true overrides false.
+	DeletePVCOnScaleDown *bool `json:"deletePVCOnScaleDown,omitempty"`
+
+	// +optional
+	// +kubebuilder:default=true
+	// DeletePVCOnDeletion deletes remaining PVCs when the Redkey is deleted.
+	// DeletePVC=true overrides false.
+	DeletePVCOnDeletion *bool `json:"deletePVCOnDeletion,omitempty"`
 
 	// +optional
 	// Backup specifies if the Redkey should be backed up.
@@ -136,6 +149,18 @@ type RedkeySpec struct {
 // NodesNeeded returns the total number of nodes needed for the Redkey.
 func (s RedkeySpec) NodesNeeded() int {
 	return int(s.Primaries + (s.Primaries * s.ReplicasPerPrimary))
+}
+
+// ShouldDeletePVCOnScaleDown resolves the scale-down policy and the legacy switch.
+func (s RedkeySpec) ShouldDeletePVCOnScaleDown() bool {
+	return (s.DeletePVC != nil && *s.DeletePVC) ||
+		(s.DeletePVCOnScaleDown != nil && *s.DeletePVCOnScaleDown)
+}
+
+// ShouldDeletePVCOnDeletion resolves the deletion policy, defaulting to true.
+func (s RedkeySpec) ShouldDeletePVCOnDeletion() bool {
+	return (s.DeletePVC != nil && *s.DeletePVC) ||
+		s.DeletePVCOnDeletion == nil || *s.DeletePVCOnDeletion
 }
 
 // Deployment mode constants.
@@ -224,7 +249,7 @@ type RedkeyStatus struct {
 // +kubebuilder:printcolumn:name="Ephemeral",type="boolean",priority=0,JSONPath=".spec.ephemeral",description="Cluster ephemeral"
 // +kubebuilder:printcolumn:name="PurgeKeys",type="boolean",priority=0,JSONPath=".spec.purgeKeysOnRebalance",description="Purge keys on rebalance"
 // +kubebuilder:printcolumn:name="Storage",type="string",priority=1,JSONPath=".spec.storage",description="Amount of storage for Redis"
-// +kubebuilder:printcolumn:name="DeletePVC",type="boolean",priority=1,JSONPath=".spec.deletePVC",description="Deleve PVC"
+// +kubebuilder:printcolumn:name="DeletePVC",type="boolean",priority=1,JSONPath=".spec.deletePVC",description="Deprecated global PVC deletion switch"
 // +kubebuilder:printcolumn:name="Phase",type="string",priority=0,JSONPath=".status.phase",description="The cluster phase: Ready, Configuring, or Error"
 // +kubebuilder:printcolumn:name="Status",type="string",priority=1,JSONPath=".status.status",description="The cluster status"
 // +kubebuilder:printcolumn:name="Substatus",type="string",priority=1,JSONPath=".status.substatus.status",description="The cluster substatus"

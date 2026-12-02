@@ -375,7 +375,8 @@ to `make test-e2e` or exported in your shell:
 | `REDIS_IMAGE_UPGRADE` | `redis:8.10-alpine` | Alternate image for all image-upgrade scenarios, including authentication tests. |
 | `CERT_MANAGER_INSTALL_SKIP` | *(unset)* | Set to `true` to skip CertManager installation (if already present). |
 | `OPERATOR_DEPLOY_SKIP` | *(unset)* | Set to `true` to skip operator deployment (if already deployed manually). |
-| `LABEL` | *(unset)* | Ginkgo label filter to run a subset of specs (e.g. `creation`, `helm`, `health`). |
+| `LABEL` | *(unset)* | Ginkgo label filter to run a subset of specs (e.g. `creation`, `helm`, `health`, `pvc-policy`). |
+| `E2E_PLATFORM_CHART` | *(unset)* | Optional platform Redkey chart path. Adds its install/upgrade/uninstall cases to `pvc-policy`; ordinary runs do not require a sibling checkout. |
 
 The default base and upgrade images stay on the same Redis minor version.
 The Alpine variant exercises image replacement without picking up incompatible

@@ -21,7 +21,10 @@ storageClassName: ""
 accessModes:
   - ReadWriteOnce
 
+# Deprecated global switch: true forces both policies below.
 deletePVC: false
+deletePVCOnScaleDown: false
+deletePVCOnDeletion: true
 skipIfSuperseded: true
 # backup: false
 

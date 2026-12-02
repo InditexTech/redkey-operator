@@ -4,21 +4,19 @@ SPDX-FileCopyrightText: 2025 INDUSTRIA DE DISEÑO TEXTIL S.A. (INDITEX S.A.)
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 
-# Deletion of PVCs on successful scale-down and cluster deletion
+# PVC cleanup policies
 
-The PVCs (Persisteng Volume Claims) of the Redis nodes not only holds its data, but also its configuration, including its knowledge about the other nodes in the cluster. While this is an expected behaviour for persistent clusters, it creates issues especially in development environments where people tend to delete and create clusters and scale up and down frequently.
+Persistent Redkeys have two independent, mutable policies:
 
-Let's think a scenario where you delete a 5 primaries cluster and create a 3 primaries cluster with the same name, 3 pods will be created and will have the configuration files and data from the first 3 pods of the 5 primaries cluster. So they will be expecting 2 more nodes which aren't there and have some slots missing.
+| Field | Default | Scope |
+| ----- | ------- | ----- |
+| `deletePVCOnScaleDown` | `false` | Removed nodes, including scale-to-zero and temporary N+1 upgrade nodes |
+| `deletePVCOnDeletion` | `true` | All remaining cluster PVCs when the Redkey CR is deleted |
+| `deletePVC` | `false` | Deprecated global switch: `true` forces **both** policies, even if a specific policy is `false` |
 
-Or you may have a 7 primaries cluster, scale it down to 3 and scale it up to 5 primari. When the cluster is scaled down to 3, all the slots will be moved to the first 3 nodes, they'll forget about the tailing 4 nodes and their configuration will change accorgingly. When you scale it back to 5 nodes, the 2 newly added nodes will load configuration where there were 7 nodes and this configuration will not match the first 3 nodes' configurations.
-
-Starting with Redkey Operator release 0.2.33, Redkey Operator supports deletion of PVCs after a scale down operation or a cluster deletions. In case of scaling down, the operator will delete de PVCs of the nodes that are deleted, and in case of cluster deletion, it'll delete all the PVCs owned by the nodes of the cluster. This feature can be enabled by setting `deletePVC` to `true` under `spec` section of a Redkey definition.
-
-> This setting is optional. The PVCs belonging to the cluster without this setting is its manifest will not be deleted.
-
-> There's a [feature](https://kubernetes.io/blog/2021/12/16/kubernetes-1-23-statefulset-pvc-auto-deletion/) of Kubernetes which optionally deletes PVCs of StatefulSets upon scaling down or deletion introduced in version 1.23. By the time we developed our own feature, this feature was still in Alpfa status.
-
-## Example
+With the defaults, scaling to zero preserves data, but subsequently deleting the CR
+deletes its PVCs, even when the StatefulSet, Robin and RedkeyConfigs no longer exist.
+These settings do not allocate storage for ephemeral Redkeys.
 
 ```yaml
 apiVersion: redkey.inditex.dev/v1beta1
@@ -26,8 +24,81 @@ kind: Redkey
 ...
 spec:
   ...
-  deletePVC: true
+  deletePVC: false
+  deletePVCOnScaleDown: false
+  deletePVCOnDeletion: true
 ```
+
+The effective policies are `deletePVC OR deletePVCOnScaleDown` and
+`deletePVC OR deletePVCOnDeletion`. Changing only the deletion policy does not restart
+Redis pods or trigger a rolling upgrade. A no-op RedkeyConfig revision may be created.
+Robin still receives the effective scale-down policy as `RedkeyConfig.spec.deletePVC`;
+it never decides the final deletion policy.
+
+## Migration and compatibility
+
+**Existing Redkeys also default to deletion enabled.** Before deleting an existing CR,
+set `deletePVC: false` and `deletePVCOnDeletion: false` if its PVCs must survive.
+Apply the updated CRDs first (Helm does not upgrade CRDs in `crds/`), then deploy
+compatible Operator and Robin images. Before deleting or scaling an existing Redkey
+to zero, verify that the CR has the PVC cleanup finalizer, the StatefulSet has
+`whenDeleted: Retain`, and its PVCs no longer reference the StatefulSet under the old
+policy. Robin normalizes existing StatefulSets without changing their pod templates.
+Foreground deletion can start Kubernetes garbage collection before the Operator
+normalizes legacy resources; the Redkey finalizer does not prevent that.
+
+The Operator persists missing specific policies with their own defaults (`false`/`true`)
+on every managed, non-deleting Redkey, including ephemeral and zero-primary CRs. It
+preserves explicit values and the legacy field. A versioned
+`redkey.inditex.dev/pvc-policies-version` annotation records this one-time initialization:
+API-server read defaults alone are not proof that fields were stored.
+Legacy `true` is not expanded into the specific fields; switching it off restores their
+individual settings.
+
+## Completed cleanup and the finalizer
+
+Persistent Redkeys receive `redkey.inditex.dev/pvc-cleanup` before dependent resources
+are created, regardless of either policy or the primary count. On CR deletion:
+
+1. The Operator stops Robin and waits for its workload and pods to terminate.
+2. It deletes the StatefulSet and waits for Redis pods to terminate.
+3. If the **live CR's** effective deletion policy is enabled, it deletes all associated
+   PVCs in the namespace, including retained scale-down/N+1 claims, and waits until
+   they actually disappear.
+4. It removes only its own finalizer. Ordinary resources still use owner references
+   and Kubernetes garbage collection.
+
+The StatefulSet always uses `whenDeleted: Retain`; `whenScaled` follows the effective
+scale-down policy. Overrides cannot change either policy. Manually deleting only the
+StatefulSet therefore retains its PVCs. When preserving PVCs, finalization also waits
+for the StatefulSet controller to remove obsolete workload owner references before
+deleting the StatefulSet. A PVC already marked for deletion cannot be rescued and
+does not block Redis shutdown when preserving the remaining PVCs.
+
+Cleanup errors are retried; they do not release the CR. A blocked Pod, unavailable
+Operator/API server, or PVC protection/controller problem can keep the CR in
+`Terminating` indefinitely. Resolve the cause and cleanup resumes. The Operator never
+strips PVC/PV protection finalizers and has no automatic force-completion timeout.
+Inspect Operator logs and the CR, Pods and PVCs when diagnosing a blocked deletion.
+Manually removing the CR finalizer abandons the guarantee and can orphan PVCs.
+
+Completion means **PVC disappearance**, not PV deletion or physical storage erasure.
+The StorageClass/PV reclaim policy is not changed. A `Retain` PV can remain after
+the CR has gone.
+
+### Helm uninstall
+
+Uninstall without waiting can succeed while the CR is still `Terminating`. To wait
+for actual release-resource deletion, use:
+
+```shell
+helm uninstall <release> -n <namespace> --wait --cascade foreground --timeout 5m
+```
+
+If a PVC remains blocked, Helm times out, but cleanup continues; the timeout neither
+cancels Kubernetes deletion nor removes finalizers. Helm's release record can already
+be gone, so verify CR/PVC disappearance rather than relying on `helm list`.
+Keep the Operator running until managed CRs have finished finalizing.
 
 ## Data on the PVC during a Rolling N+1 upgrade
 
@@ -45,7 +116,8 @@ slots. Ephemeral clusters skip this step entirely.
 
 ## Reused ordinals with `deletePVC: false`
 
-With `deletePVC: false` the PVCs of the ordinals removed by a scale-down are retained, so a later
+With both `deletePVC: false` and `deletePVCOnScaleDown: false`, the PVCs of the ordinals
+removed by a scale-down are retained, so a later
 operation that re-creates those ordinals remounts them: the extra (N+1) nodes of every Rolling N+1
 upgrade, or the new nodes of a scale-up. Those volumes hold the identity the removed node persisted
 in `nodes.conf` (often as a replica) and possibly stale keys. Robin detects such pods before
@@ -53,6 +125,6 @@ integrating them into the cluster (they are not cluster members but are not pris
 resets them to pristine empty masters, so they join exactly like brand-new pods. See
 [Retained PVCs of the extra nodes](upgrade.md#retained-pvcs-of-the-extra-nodes).
 
-Scaling a cluster to zero and back with `deletePVC: false` is different: every node remounts its
+Scaling a cluster to zero and back with both settings false is different: every node remounts its
 own volume and the whole cluster is restored from its persisted state, data included.
 

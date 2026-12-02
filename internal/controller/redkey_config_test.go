@@ -25,6 +25,34 @@ import (
 	redisv1 "github.com/inditextech/redkey-operator/api/v1beta1"
 )
 
+func TestRedkeyReconciler_ResolvesScaleDownPolicyForRobin(t *testing.T) {
+	for _, tt := range []struct {
+		legacy, scale, deletion, want bool
+	}{
+		{false, false, false, false},
+		{false, true, false, true},
+		{false, false, true, false},
+		{true, false, false, true},
+	} {
+		cluster := &redisv1.Redkey{
+			ObjectMeta: metav1.ObjectMeta{Name: "policies", Namespace: "default"},
+			Spec: redisv1.RedkeySpec{
+				Ephemeral: true, Primaries: 3, DeletePVC: new(tt.legacy),
+				DeletePVCOnScaleDown: new(tt.scale), DeletePVCOnDeletion: new(tt.deletion),
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(getScheme()).WithObjects(cluster).
+			WithStatusSubresource(cluster, &redisv1.RedkeyConfig{}).Build()
+		r := &RedkeyReconciler{Client: c, Scheme: getScheme()}
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+		require.NoError(t, err)
+		var configs redisv1.RedkeyConfigList
+		require.NoError(t, c.List(t.Context(), &configs))
+		require.Len(t, configs.Items, 1)
+		require.Equal(t, new(tt.want), configs.Items[0].Spec.DeletePVC)
+	}
+}
+
 func TestRedkeyReconciler_CreateFirstConfig(t *testing.T) {
 	s := getScheme()
 

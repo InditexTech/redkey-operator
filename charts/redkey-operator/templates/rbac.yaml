@@ -97,11 +97,8 @@ rules:
   resources:
   - persistentvolumeclaims
   verbs:
-  - get
   - list
-  - watch
   - delete
-  - deletecollection
 - apiGroups:
   - apps
   resources:
