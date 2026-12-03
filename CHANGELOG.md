@@ -11,6 +11,7 @@ Format is based on [Keep a Changelog](http://keepachangelog.com/).
 
 ## [Unreleased] - dd.mm.yyyy
 ### Added
+- Separate PVC cleanup policies in the Redkey API and bundled Helm chart: `deletePVCOnScaleDown` defaults to `false` and `deletePVCOnDeletion` defaults to `true`. The legacy `deletePVC: true` still enables both. When cleanup on deletion is enabled, the operator keeps the Redkey CR terminating until its PVCs are gone; it does not wait for PV deletion (#135).
 - E2E spec `persistence` (`test/e2e/persistence_config_test.go`) covering the persistence ownership: an ephemeral cluster gets a single `appendonly no` / `save ""` from Robin, a persistent cluster without persistence directives runs with the Redis defaults, and a persistent cluster switches AOF on → off → on through `spec.config` without repeated directives or data loss (#113).
 ### Fixed
 - Operator memory no longer grows with the size of the cluster: the manager cache now only holds the Deployments, ServiceAccounts, Roles and RoleBindings labelled `redkey.inditex.dev/component=robin` (instead of every such object in the cluster) and strips `managedFields` from cached objects. On large clusters the previous behaviour caused the manager to be OOMKilled on startup. Robin objects missing the label are read from the API server and relabelled (#122).

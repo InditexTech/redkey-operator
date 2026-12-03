@@ -16,6 +16,18 @@ The Operator deploys a Deployment and a ConfigMap for Robin given the configurat
 
 ## How to deploy Robin
 
+### PVC policy ownership
+
+Robin receives only the Operator-resolved scale-down policy in
+`RedkeyConfig.spec.deletePVC`. It continually reconciles StatefulSet `whenScaled`
+from this value and always enforces `whenDeleted: Retain`, including on existing
+StatefulSets and after overrides. Scale-to-zero still explicitly removes PVCs when
+that policy is enabled.
+
+Robin does not begin new reconciliation operations once its parent Redkey is
+terminating. The Operator stops Robin, terminates Redis and completes the separate
+CR-deletion policy through its finalizer. See [PVC cleanup policies](delete-pvc.md).
+
 ### Required fields
 
 The Robin container image is specified in `spec.robin.image`:

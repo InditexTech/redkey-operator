@@ -363,9 +363,10 @@ var _ = Describe("Redis Image Upgrade", Ordered, Label("upgrade"), func() {
 	doubleRollingUpgradeContext := func(
 		description, clusterName string, replicasPerPrimary int32, totalNodes, keyCount int,
 	) {
-		Context(description, func() {
+		Context(description, Label("pvc-policy"), func() {
 			AfterAll(func() {
-				_ = framework.DeleteRedkey(ctx, k8sClient, clusterName, clusterNs)
+				Expect(framework.DeleteRedkey(suiteCtx, k8sClient, clusterName, clusterNs)).To(Succeed())
+				policyExpectPVCCount(suiteCtx, types.NamespacedName{Name: clusterName, Namespace: clusterNs}, 0)
 			})
 
 			It("creates a persistent cluster with deletePVC=false and inserts data", func() {
@@ -392,47 +393,49 @@ var _ = Describe("Redis Image Upgrade", Ordered, Label("upgrade"), func() {
 	// Scale-to-zero restores a persistent deletePVC=false cluster from its persisted nodes.conf and
 	// data, while the retained extra PVC (not mounted by the restored topology) is reused by the
 	// following upgrade. Both mechanisms rely on persisted state and must not interfere.
-	Context("Rolling upgrade, scale 3→0→3 and rolling upgrade again (persistent, deletePVC=false)", func() {
-		const (
-			clusterName = "upgrade-zero-upgrade-keeppvc"
-			totalNodes  = 3
-			keyCount    = 50
-		)
-		key := func() types.NamespacedName {
-			return types.NamespacedName{Name: clusterName, Namespace: clusterNs}
-		}
+	Context("Rolling upgrade, scale 3→0→3 and rolling upgrade again (persistent, deletePVC=false)",
+		Label("pvc-policy"), func() {
+			const (
+				clusterName = "upgrade-zero-upgrade-keeppvc"
+				totalNodes  = 3
+				keyCount    = 50
+			)
+			key := func() types.NamespacedName {
+				return types.NamespacedName{Name: clusterName, Namespace: clusterNs}
+			}
 
-		AfterAll(func() {
-			_ = framework.DeleteRedkey(ctx, k8sClient, clusterName, clusterNs)
-		})
-
-		It("creates a persistent cluster with deletePVC=false and inserts data", func() {
-			createPersistentKeepPVCCluster(clusterName, 0, totalNodes, keyCount)
-		})
-
-		It("completes a first rolling upgrade", func() {
-			rollingUpgradeTo(clusterName, getRedisUpgradeImage(), totalNodes, keyCount)
-			expectPVCsRetained(extraPVCNames(clusterName, 3, 0))
-		})
-
-		It("scales to zero and back to 3 primaries restoring the persisted data", func() {
-			updateClusterTopology(ctx, key(), func(c *redkeyv1beta1.Redkey) {
-				c.Spec.Primaries = 0
+			AfterAll(func() {
+				Expect(framework.DeleteRedkey(suiteCtx, k8sClient, clusterName, clusterNs)).To(Succeed())
+				policyExpectPVCCount(suiteCtx, types.NamespacedName{Name: clusterName, Namespace: clusterNs}, 0)
 			})
-			waitForScaledToZero(ctx, clusterName, clusterNs)
 
-			updateClusterTopology(ctx, key(), func(c *redkeyv1beta1.Redkey) {
-				c.Spec.Primaries = 3
+			It("creates a persistent cluster with deletePVC=false and inserts data", func() {
+				createPersistentKeepPVCCluster(clusterName, 0, totalNodes, keyCount)
 			})
-			podNames := waitForScaledCluster(ctx, clusterName, clusterNs, totalNodes)
 
-			dbSize, err := framework.GetDBSize(clusterNs, podNames)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(dbSize).To(BeNumerically(">=", keyCount), "scale 0→3 must restore the persisted data")
-		})
+			It("completes a first rolling upgrade", func() {
+				rollingUpgradeTo(clusterName, getRedisUpgradeImage(), totalNodes, keyCount)
+				expectPVCsRetained(extraPVCNames(clusterName, 3, 0))
+			})
 
-		It("completes a second rolling upgrade reusing the retained extra PVC", func() {
-			rollingUpgradeTo(clusterName, framework.GetRedisImage(), totalNodes, keyCount)
+			It("scales to zero and back to 3 primaries restoring the persisted data", func() {
+				updateClusterTopology(ctx, key(), func(c *redkeyv1beta1.Redkey) {
+					c.Spec.Primaries = 0
+				})
+				waitForScaledToZero(ctx, clusterName, clusterNs)
+
+				updateClusterTopology(ctx, key(), func(c *redkeyv1beta1.Redkey) {
+					c.Spec.Primaries = 3
+				})
+				podNames := waitForScaledCluster(ctx, clusterName, clusterNs, totalNodes)
+
+				dbSize, err := framework.GetDBSize(clusterNs, podNames)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(dbSize).To(BeNumerically(">=", keyCount), "scale 0→3 must restore the persisted data")
+			})
+
+			It("completes a second rolling upgrade reusing the retained extra PVC", func() {
+				rollingUpgradeTo(clusterName, framework.GetRedisImage(), totalNodes, keyCount)
+			})
 		})
-	})
 })

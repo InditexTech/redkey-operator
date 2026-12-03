@@ -44,7 +44,7 @@ spec:
       name: Storage
       priority: 1
       type: string
-    - description: Deleve PVC
+    - description: Deprecated global PVC deletion switch
       jsonPath: .spec.deletePVC
       name: DeletePVC
       priority: 1
@@ -132,8 +132,21 @@ spec:
                 type: string
               deletePVC:
                 default: false
-                description: DeletePVC specifies if the PVC should be deleted when
-                  the Redkey is deleted.
+                description: |-
+                  DeletePVC forces PVC deletion on both scale-down and Redkey deletion when true.
+                  Deprecated: use DeletePVCOnScaleDown and DeletePVCOnDeletion instead.
+                type: boolean
+              deletePVCOnDeletion:
+                default: true
+                description: |-
+                  DeletePVCOnDeletion deletes remaining PVCs when the Redkey is deleted.
+                  DeletePVC=true overrides false.
+                type: boolean
+              deletePVCOnScaleDown:
+                default: false
+                description: |-
+                  DeletePVCOnScaleDown deletes PVCs of removed nodes, including scale-to-zero
+                  and temporary nodes removed after an upgrade. DeletePVC=true overrides false.
                 type: boolean
               ephemeral:
                 default: true

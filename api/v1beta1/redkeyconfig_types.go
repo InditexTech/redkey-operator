@@ -162,7 +162,9 @@ type RedkeyConfigSpec struct {
 	// +optional
 	Annotations *map[string]string `json:"annotations,omitempty"`
 
-	// DeletePVC specifies if the PVC should be deleted when the cluster is deleted.
+	// DeletePVC is the effective scale-down policy resolved by the Operator.
+	// It also covers scale-to-zero and temporary nodes removed after an upgrade.
+	// Final Redkey deletion is managed separately by the Operator.
 	// +optional
 	DeletePVC *bool `json:"deletePVC,omitempty"`
 

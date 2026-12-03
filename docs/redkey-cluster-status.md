@@ -317,7 +317,8 @@ redis-cluster-ephemeral   cluster   3           0          true        false    
 
 When scaling to zero primaries, all cluster infrastructure is removed:
 
-**Substatus flow:** `DeletingResources` → `DeletingPVCs` (if deletePVC=true) → *(cleared)*
+**Substatus flow:** `DeletingResources` → `DeletingPVCs` (if `deletePVC` or
+`deletePVCOnScaleDown` is true) → *(cleared)*
 
 ```
 NAME                      MODE      PRIMARIES   REPLICAS   EPHEMERAL   PURGEKEYS   STORAGE   DELETEPVC   PHASE         STATUS          SUBSTATUS
@@ -330,7 +331,8 @@ redis-cluster-ephemeral   cluster   0           0          true        true     
 
 #### Scale-up-from-zero topology lock (storage clusters)
 
-For **storage (non-ephemeral)** clusters, scaling to zero with `deletePVC: false` is a
+For **storage (non-ephemeral)** clusters, scaling to zero with both `deletePVC: false`
+and `deletePVCOnScaleDown: false` is a
 **hibernation**: the compute is removed but the data is kept in the PVCs. **Waking up** (scaling
 back up from zero) is locked to the exact topology the cluster last ran with (same `spec.primaries`
 and `spec.replicasPerPrimary`). This prevents remounting persistent volumes — which retain Redis

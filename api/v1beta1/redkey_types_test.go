@@ -37,6 +37,29 @@ func TestRedkeySpec_NodesNeeded(t *testing.T) {
 	}
 }
 
+func TestRedkeySpec_PVCPolicies(t *testing.T) {
+	tests := []struct {
+		name                string
+		legacy, scale, drop *bool
+		wantScale, wantDrop bool
+	}{
+		{"omitted defaults", nil, nil, nil, false, true},
+		{"retain both", new(false), new(false), new(false), false, false},
+		{"delete only on deletion", new(false), new(false), new(true), false, true},
+		{"delete only on scale-down", nil, new(true), new(false), true, false},
+		{"delete both", nil, new(true), new(true), true, true},
+		{"legacy overrides false", new(true), new(false), new(false), true, true},
+		{"legacy with omitted policies", new(true), nil, nil, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := RedkeySpec{DeletePVC: tt.legacy, DeletePVCOnScaleDown: tt.scale, DeletePVCOnDeletion: tt.drop}
+			assert.Equal(t, tt.wantScale, spec.ShouldDeletePVCOnScaleDown())
+			assert.Equal(t, tt.wantDrop, spec.ShouldDeletePVCOnDeletion())
+		})
+	}
+}
+
 func TestRedkey_NamespacedName(t *testing.T) {
 	cluster := Redkey{
 		ObjectMeta: metav1.ObjectMeta{

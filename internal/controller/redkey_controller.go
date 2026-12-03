@@ -34,8 +34,8 @@ const (
 // A periodic resync acts as a safety net against missed events.
 type RedkeyReconciler struct {
 	client.Client
-	// APIReader reads directly from the API server. It is used as a fallback for owned
-	// objects missing from the label-scoped cache (see ConfigureCache). Optional.
+	// APIReader reads directly from the API server for finalization and as a fallback
+	// for owned objects missing from the label-scoped cache. Optional in tests.
 	APIReader      client.Reader
 	Scheme         *runtime.Scheme
 	ResyncInterval time.Duration
@@ -77,6 +77,19 @@ func (r *RedkeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, nil
 		}
 		redkeyReconcileStageErrors.WithLabelValues("get_cluster").Inc()
+		return ctrl.Result{}, err
+	}
+
+	if !cluster.DeletionTimestamp.IsZero() {
+		res, err := r.reconcileDeletion(ctx, &cluster)
+		if err != nil {
+			redkeyReconcileStageErrors.WithLabelValues("finalize").Inc()
+			log.Error(err, "Failed to finalize Redkey")
+		}
+		return res, err
+	}
+	if err := r.ensurePVCPolicies(ctx, &cluster); err != nil {
+		redkeyReconcileStageErrors.WithLabelValues("pvc_policies").Inc()
 		return ctrl.Result{}, err
 	}
 

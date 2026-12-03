@@ -83,7 +83,9 @@ type ClusterOptions struct {
 	ServiceOverride      *redkeyv1beta1.PartialService
 	// DeletePVC sets spec.deletePVC. nil keeps the E2E default (true) so suites do not leak PVCs;
 	// set it to false to exercise the CRD default, where removed ordinals' PVCs are retained.
-	DeletePVC *bool
+	DeletePVC            *bool
+	DeletePVCOnScaleDown *bool
+	DeletePVCOnDeletion  *bool
 }
 
 // DefaultClusterOptions returns a basic ephemeral cluster configuration optimized for E2E tests.
@@ -200,6 +202,8 @@ func (o ClusterOptions) BuildRedkey() *redkeyv1beta1.Redkey {
 			SkipIfSuperseded:     o.SkipIfSuperseded,
 			PurgeKeysOnRebalance: o.PurgeKeysOnRebalance,
 			DeletePVC:            new(true),
+			DeletePVCOnScaleDown: o.DeletePVCOnScaleDown,
+			DeletePVCOnDeletion:  o.DeletePVCOnDeletion,
 			Resources:            o.Resources,
 		},
 	}

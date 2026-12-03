@@ -21,9 +21,7 @@ spec:
   primaries: {{ .Values.primaries }}
   replicasPerPrimary: {{ .Values.replicasPerPrimary }}
   ephemeral: {{ .Values.ephemeral }}
-  {{- if .Values.purgeKeysOnRebalance }}
   purgeKeysOnRebalance: {{ .Values.purgeKeysOnRebalance }}
-  {{- end }}
   skipIfSuperseded: {{ .Values.skipIfSuperseded }}
   image: {{ .Values.image }}
   {{- if .Values.version }}
@@ -37,9 +35,9 @@ spec:
   {{- end }}
   accessModes:
     {{- toYaml .Values.accessModes | nindent 4 }}
-  {{- if .Values.deletePVC }}
   deletePVC: {{ .Values.deletePVC }}
-  {{- end }}
+  deletePVCOnScaleDown: {{ .Values.deletePVCOnScaleDown }}
+  deletePVCOnDeletion: {{ .Values.deletePVCOnDeletion }}
   {{- if .Values.backup }}
   backup: {{ .Values.backup }}
   {{- end }}

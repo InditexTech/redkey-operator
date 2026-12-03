@@ -376,8 +376,9 @@ var _ = Describe("Standalone", Ordered, Label("standalone"), func() {
 			fetched := &redkeyv1beta1.Redkey{}
 			key := types.NamespacedName{Name: "standalone-immutable-mode", Namespace: clusterNs}
 			Expect(k8sClient.Get(ctx, key, fetched)).To(Succeed())
+			before := fetched.DeepCopy()
 			fetched.Spec.Mode = redkeyv1beta1.ModeCluster
-			err := k8sClient.Update(ctx, fetched)
+			err := k8sClient.Patch(ctx, fetched, client.MergeFrom(before))
 			Expect(err).To(HaveOccurred())
 			Expect(errors.IsInvalid(err) || errors.IsForbidden(err)).To(BeTrue(),
 				"Error should be validation-related, got: %v", err)
