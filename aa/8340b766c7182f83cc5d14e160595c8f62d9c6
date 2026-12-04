@@ -1,0 +1,49 @@
+charts/redkey-operator/templates/metrics-servicemonitor.yaml
+  s_5c543187265dac::t_5ba36ba6d2e829 21-23
+config/prometheus/monitor.yaml
+  s_5c543187265dac::t_756ff49450ddeb 19-21
+docs/redkey-cluster-status.md
+  s_9df83550f0638e::t_8a4cc7fccb2c8b 23,93,130-166
+hack/observability/dashboards/redkey-operator.json
+  s_5c543187265dac::t_95e7f201b7faa7 525,547,589,611-612,679-680,747-748,789-921,1014,1102-1356,1363,1430,1547,1640,1733,1827,1921,2015,2109,2171,2237,2329,2421,2537,2641,2733,2771,2837,2929,3021,3125,3217,3309,3347,3413,3505,3609,3647,3713,3817,3933,4025,4117,4233,4337,4429,4521,4625,4717,4767,4833,4957,5049,5173,5265,5357,5461,5553
+hack/observability/servicemonitors.yaml
+  s_5c543187265dac::t_5b12c3b6821a76 29-30
+internal/controller/metrics.go
+  s_5c543187265dac::t_c30d767b7a3636 8,13,25-29,31-33,106-108,131,142,186,191-280
+internal/controller/metrics_test.go
+  s_5c543187265dac::t_f4758c0900890f 1-144
+internal/controller/redkey_config_test.go
+  s_5c543187265dac::t_96c7a0fc661b50 753,784,790-794,823,892
+internal/controller/redkey_controller.go
+  s_5c543187265dac::t_6a6cac221bd8ec 109-119
+internal/controller/redkey_scale_zero.go
+  s_5c543187265dac::t_61aec1bdeb5862 40-48,81,99,109-115,190-196,199,207,210-213,218-249
+test/e2e/scale_to_zero_test.go
+  s_5c543187265dac::t_5bd387b350f2eb 10-12,24,78,81-88,90-101,103-144,146-151,153,587-602,627-629,638,648-656
+test/integration/scale_to_zero_test.go
+  s_5c543187265dac::t_ac34a03c7a1d0e 16,20,25-77,158,163-169,172-176,238-243,286-308,379-394
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "aa8340b766c7182f83cc5d14e160595c8f62d9c6",
+  "prompts": {},
+  "sessions": {
+    "s_5c543187265dac": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "6a15ac60-dc31-416e-9359-92e1c7c1a8ab",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    },
+    "s_9df83550f0638e": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "f4072093-fcbb-407b-a396-becc2912508f",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
