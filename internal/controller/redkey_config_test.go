@@ -750,7 +750,7 @@ func TestAggregateConditions_PreserveUnchangedTransitionTimes(t *testing.T) {
 		},
 	}
 
-	aggregated := aggregateConditions(conditions, config)
+	aggregated := aggregateConditions(conditions, config, 1)
 
 	readyCondition := meta.FindStatusCondition(aggregated, "Ready")
 	require.NotNil(t, readyCondition)
@@ -781,12 +781,17 @@ func TestAggregateConditions_HealthConditions_CopiedWhenSettled(t *testing.T) {
 		},
 	}
 
-	aggregated := aggregateConditions(nil, config)
+	aggregated := aggregateConditions(nil, config, 3)
 
 	healthy := meta.FindStatusCondition(aggregated, redisv1.ConditionHealthy)
 	require.NotNil(t, healthy)
 	assert.Equal(t, metav1.ConditionFalse, healthy.Status)
 	assert.Equal(t, "SomeChecksFailed", healthy.Reason)
+	assert.Equal(t, int64(3), healthy.ObservedGeneration)
+
+	ready := meta.FindStatusCondition(aggregated, "Ready")
+	require.NotNil(t, ready)
+	assert.Equal(t, int64(3), ready.ObservedGeneration)
 
 	balanced := meta.FindStatusCondition(aggregated, redisv1.ConditionSlotsBalanced)
 	require.NotNil(t, balanced)
@@ -815,7 +820,7 @@ func TestAggregateConditions_HealthConditions_UnknownWhileReconciling(t *testing
 		},
 	}
 
-	aggregated := aggregateConditions(nil, config)
+	aggregated := aggregateConditions(nil, config, 1)
 
 	for _, condType := range healthConditionTypes {
 		c := meta.FindStatusCondition(aggregated, condType)
@@ -884,7 +889,7 @@ func TestAggregateConditions_SupersededConfigBehavesLikeApplied(t *testing.T) {
 			ConfigPhase: redisv1.ConfigPhaseSuperseded,
 			Status:      redisv1.ClusterPhaseError,
 		},
-	})
+	}, 1)
 
 	readyCondition := meta.FindStatusCondition(conditions, "Ready")
 	require.NotNil(t, readyCondition)

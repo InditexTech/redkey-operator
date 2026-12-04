@@ -16,6 +16,9 @@ spec:
     - path: /metrics
       port: http # Ensure this is the name of the port that exposes the HTTP metrics
       scheme: http
+      # Keep the Redkey's own namespace/name labels on the fleet metrics (redkey_phase,
+      # redkey_status_condition, ...) instead of overwriting them with the operator's target labels.
+      honorLabels: true
   selector:
     matchLabels:
       control-plane: controller-manager

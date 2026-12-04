@@ -144,7 +144,7 @@ This dashboard monitors the health and performance of the operator's controller-
 
 | Section | Panels |
 | ------- | ------ |
-| **Managed Redkey Fleet** | Total Redkeys, Ready, Configuring, Error (stats); phase and config-phase distribution — from operator-exposed fleet metrics (`redkey_phase`, `redkey_config_phase`), see [Managed Redkey Fleet metrics](#managed-redkey-fleet-metrics) |
+| **Managed Redkey Fleet** | Total Redkeys, Ready, Configuring, Error, Scaled to Zero and Unhealthy (stats); phase and config-phase distribution; condition status by type (True/False/Unknown), scaled-to-zero Redkeys and per-Redkey conditions (tables) — from operator-exposed fleet metrics (`redkey_phase`, `redkey_config_phase`, `redkey_status_condition`), see [Managed Redkey Fleet metrics](#managed-redkey-fleet-metrics) and [Status condition metric](#status-condition-metric) |
 | **Control-Plane Operations** | Operation duration percentiles, operations by result, operations in progress (`redkey_operation_*`); reconcile errors by stage (`redkey_reconcile_stage_errors_total`), config creations by reason (`redkey_config_creations_total`), configs deleted by cleanup (`redkey_cleanup_deleted_configs_total`), Robin deployment changes (`redkey_robin_deployment_changes_total`), and time-to-ready percentiles (`redkey_time_to_ready_seconds`), see [Managed Redkey Fleet metrics](#managed-redkey-fleet-metrics) |
 | **Overview** | Operator version (`redkey_operator_build_info`), uptime, leader election status, total reconciles, error rate %, active workers / max, reconcile panics |
 | **Reconciliation Performance** | Count by result (`increase`), rate by result (stacked), duration percentiles (p50/p95/p99), reconciliations by controller, average reconcile duration (`rate(sum)/rate(count)`), reconcile errors terminal vs non-terminal (`increase` by controller) |
@@ -282,33 +282,41 @@ team. Exposing the metrics from the operator only needs the operator's **Service
 teams can create in their own namespace), so it works identically in local and production
 environments.
 
-Scope is deliberately narrow — only state the operator owns:
+Scope is deliberately narrow — only state recorded on the Redkey resources:
 - **Lifecycle phase** (`redkey_phase`, `redkey_config_phase`) — control-plane state.
+- **Status conditions** (`redkey_status_condition`) — every condition on `Redkey.status.conditions`,
+  including the health conditions, see [Status condition metric](#status-condition-metric).
 - **Operation timing** (`redkey_operation_duration_seconds`, `redkey_operation_total`) — how long
   scaling/upgrade/rebalance operations take and how they end, which nothing else measures.
 - **Control-plane activity** (`redkey_reconcile_stage_errors_total`, `redkey_config_creations_total`,
   `redkey_cleanup_deleted_configs_total`, `redkey_robin_deployment_changes_total`,
   `redkey_time_to_ready_seconds`) — where reconciles fail and the config/Robin churn they drive.
 
-Data-plane health (cluster healthy, slots covered, balance, memory, ...) is **not** mirrored here:
-it is owned and published by Robin (`redkey_cluster_*`, shown in the Redkey Cluster dashboard).
+The operator does **not** collect data-plane health itself (no Redis probes): live health (cluster
+healthy, slots covered, balance, memory, ...) is owned and published by Robin (`redkey_cluster_*`,
+shown in the Redkey Cluster dashboard). The operator only exports the health **conditions** already
+recorded in the Redkey status, which also keeps them available for Redkeys that have no Robin, such
+as those scaled to zero.
 
 | Metric | Type | Source / meaning | Labels |
 | ------ | ---- | ---------------- | ------ |
 | `redkey_phase` | gauge (state set) | `Redkey.status.phase` — 1 on the active phase | `namespace`, `name`, `phase` (`Ready`/`Configuring`/`Error`) |
 | `redkey_config_phase` | gauge (state set) | active `RedkeyConfig.status.configPhase` — 1 on the active phase | `namespace`, `name`, `config_phase` (`Pending`/`InProgress`/`Superseded`/`Applied`) |
+| `redkey_status_condition` | gauge (state set) | each condition in `Redkey.status.conditions` — 1 on its current status | `namespace`, `name`, `condition`, `status` (`true`/`false`/`unknown`), `reason` |
 | `redkey_operation_duration_seconds` | histogram | duration from start until the cluster settles back to Ready/Error | `operation` |
 | `redkey_operation_total` | counter | completed operations | `operation`, `result` (`success`/`error`/`superseded`) |
 | `redkey_operation_in_progress` | gauge | the operation a Redkey is running **right now** (1 while in flight; removed on settle) | `namespace`, `name`, `operation` |
-| `redkey_reconcile_stage_errors_total` | counter | reconcile failures partitioned by the stage that returned the error | `stage` (`get_cluster`/`scale_to_zero`/`ensure_rbac`/`ensure_robin_deployment`/`list_configs`/`create_new_config`/`aggregate_status`/`cleanup_superseded_configs`) |
+| `redkey_reconcile_stage_errors_total` | counter | reconcile failures partitioned by the stage that returned the error | `stage` (`get_cluster`/`scale_to_zero`/`scale_from_zero`/`ensure_rbac`/`ensure_robin_deployment`/`list_configs`/`create_new_config`/`aggregate_status`/`cleanup_superseded_configs`) |
 | `redkey_config_creations_total` | counter | RedkeyConfig objects created by the operator | `reason` (`initial`/`generation_change`) |
 | `redkey_cleanup_deleted_configs_total` | counter | RedkeyConfig objects removed by cleanup once a newer config becomes Applied (not configs merely in the Superseded phase) | — |
 | `redkey_robin_deployment_changes_total` | counter | Robin Deployment create/patch operations | `action` (`create`/`patch`) |
 | `redkey_time_to_ready_seconds` | histogram | time from the active RedkeyConfig creation until the cluster reaches Ready (observed on every transition into Ready) | — |
 
-Because `redkey_phase`/`redkey_config_phase` carry the Redkey's own `namespace`/`name` labels, the
-operator's ServiceMonitor sets `honorLabels: true` so those are preserved instead of being
-overwritten by the operator pod's target labels.
+Because `redkey_phase`, `redkey_config_phase` and `redkey_status_condition` carry the Redkey's own
+`namespace`/`name` labels, the operator's ServiceMonitors (`hack/observability/servicemonitors.yaml`,
+`config/prometheus/monitor.yaml` and the Helm chart's `metrics.serviceMonitor`) set
+`honorLabels: true` so those are preserved instead of being overwritten by the operator pod's target
+labels (which would otherwise appear as `exported_namespace`).
 
 Example queries:
 - Redkeys currently in error: `redkey_phase{phase="Error"} == 1`
@@ -329,10 +337,83 @@ Example queries:
 > reconciles may not be timed. For precise, transition-accurate operation timing the natural owner
 > is Robin (which drives every transition); the operator's view is a convenient approximation.
 
+### Status condition metric
 
-> These metrics arrive on the **kube-state-metrics** job (not Robin's), and require the Redkey CRDs
-> to be installed so their GroupVersionKind exists. `customResourceState.only` is **not** set, so
-> the standard `kube_*` metrics (used by the Kubernetes Container panels) keep flowing.
+`redkey_status_condition` exports every condition present in `Redkey.status.conditions` (lifecycle
+and health) as a state set: for each condition there is one series per status (`true`, `false`,
+`unknown`), with value 1 on the current status and 0 on the others, all carrying the current
+`reason`. For a Redkey that has completed scaling to zero:
+
+```prometheus
+redkey_status_condition{namespace="example",name="cache",condition="Ready",status="true",reason="ScaledToZero"} 1
+redkey_status_condition{namespace="example",name="cache",condition="Healthy",status="true",reason="ScaledToZero"} 0
+redkey_status_condition{namespace="example",name="cache",condition="Healthy",status="false",reason="ScaledToZero"} 0
+redkey_status_condition{namespace="example",name="cache",condition="Healthy",status="unknown",reason="ScaledToZero"} 1
+```
+
+- It reflects the CR status only. Messages, timestamps and generations are not exported.
+- It is published by the operator for every Redkey it reconciles, including those with no active
+  RedkeyConfig or Robin (scaled to zero).
+- When a condition changes status or reason, or disappears, its previous series are removed; when the
+  operator observes the deletion of a Redkey, all its series are removed. After an operator restart
+  the series are rebuilt as each Redkey is reconciled.
+- Cardinality: three series per condition (nine conditions today) per Redkey and per operator scrape
+  target, plus historical series each time a reason changes.
+
+The conditions and their reasons are described in
+[Cluster health conditions](redkey-cluster-status.md#cluster-health-conditions). In short, `Ready`,
+`ConfigPending` and `Error` describe the configuration **lifecycle**, while `Healthy` and the other
+health conditions describe **data-plane health** as last recorded by Robin. Health conditions are
+`Unknown` with reason `Reconciling` while an operation is in progress, and `Unknown` with reason
+`ScaledToZero` once a Redkey has been scaled to zero: health checks are not applicable to an
+intentionally stopped cluster, and it does not indicate a failed shutdown.
+
+#### Identifying stopped Redkeys
+
+A Redkey has completed scaling to zero when its current `Ready` condition is `True` with reason
+`ScaledToZero`:
+
+```promql
+max by (namespace, name) (redkey_status_condition{condition="Ready", status="true", reason="ScaledToZero"} == 1)
+```
+
+Do not infer it from `spec.primaries == 0`, from `Ready` alone, from missing Robin metrics or
+RedkeyConfigs, or from the scale subresource replica count: those describe the desired state, or
+are also true while the shutdown is still pending, in progress or failing. A shutdown that has not
+completed keeps the normal aggregated conditions (reason `StatusAggregated`) and Robin keeps
+running.
+
+When a Redkey is scaled back up, the operator replaces the `ScaledToZero` conditions as soon as it
+observes the new spec: `Ready=False`, `ConfigPending=True` and `Error=False` with reason
+`ScalingFromZero`, and health `Unknown/Reconciling`. Normal aggregation (reason `StatusAggregated`)
+takes over once the new RedkeyConfig exists, and `Ready` is `True` again only once that config has
+been applied.
+
+#### Freshness and limitations
+
+- The metric is as fresh as the last reconcile of each Redkey (event-driven, plus the periodic
+  resync).
+- Each condition's `observedGeneration` (in the CR, not in the metric) records which spec the
+  operator had observed when it wrote the condition, not that this spec has been applied.
+- In the short window after a spec change in which the new RedkeyConfig is `Pending` and Robin has
+  not picked it up yet, the lifecycle conditions still reflect the previous applied config. This does
+  not apply to scaling up from zero, where no previous config remains and `ScalingFromZero` is
+  written first.
+- Missing series are not a confirmation that no Redkey is stopped or unhealthy: before the operator
+  exposing this metric is rolled out, or while scraping fails, no series exist at all.
+
+#### Example queries and alerting
+
+- Stopped Redkeys: `count(max by (namespace, name) (redkey_status_condition{condition="Ready", status="true", reason="ScaledToZero"} == 1))`
+- Condition status distribution: `sum by (condition, status) (max by (namespace, name, condition, status) (redkey_status_condition == 1))`
+- Unhealthy Redkeys (select the active series): `max by (namespace, name) (redkey_status_condition{condition="Healthy", status="false"} == 1)`
+- Health unknown for an unexpected reason: `max by (namespace, name, reason) (redkey_status_condition{condition="Healthy", status="unknown", reason!="ScaledToZero"} == 1)`
+
+Alerts on "health is not True" must account for intentional shutdowns: use `status="false"` with
+value 1 for negative health, and treat `unknown` separately, excluding `reason="ScaledToZero"` and
+using a `for:` duration long enough to ignore normal operations (`Reconciling`), so only unexpected
+or prolonged lack of observations fires. Queries that `count` across the operator's scrape targets
+should deduplicate by `namespace`/`name` as above.
 
 ## Uninstallation
 

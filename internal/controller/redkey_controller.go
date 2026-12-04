@@ -106,6 +106,17 @@ func (r *RedkeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return res, err
 	}
 
+	// Scale up from zero: drop the completed-shutdown conditions before anything else can fail, so
+	// they are never presented as confirmation of the new desired state.
+	if hasScaledToZeroCondition(&cluster) {
+		if err := r.updateStatusScalingFromZero(ctx, &cluster); err != nil {
+			log.Error(err, "Failed to update status for scale-up from zero")
+			redkeyReconcileStageErrors.WithLabelValues("scale_from_zero").Inc()
+			return ctrl.Result{}, err
+		}
+		recordRedkeyMetrics(&cluster, nil)
+	}
+
 	// Ensure RBAC resources exist for Robin
 	if err := r.ensureRBAC(ctx, &cluster); err != nil {
 		log.Error(err, "Failed to ensure RBAC resources")
