@@ -63,9 +63,15 @@ including any background rebalancing Robin performs afterwards — is tracked se
 
 ## Node ordinals and roles
 
-Robin keeps the **lowest StatefulSet ordinals as primaries** and the higher ordinals as
-replicas. This aligns with how Kubernetes scales a StatefulSet (it always removes the
+Robin creates the cluster with the **lowest StatefulSet ordinals as primaries** and the higher
+ordinals as replicas (the replicas of primary `p` at ordinals `primaries + p*replicasPerPrimary`
+onwards). This aligns with how Kubernetes scales a StatefulSet (it always removes the
 highest ordinals first), so scale-down naturally drops replica/extra pods last.
+
+A failover (for example a node drain that evicts a primary pod) promotes a replica, and the
+roles stay swapped while the cluster is `Ready`: a low ordinal can be a replica and a higher
+one a primary. Scaling does not depend on it, because it classifies nodes by their actual role.
+The [Rolling N+1 upgrade](upgrade.md#roles-after-a-failover) does, and restores the layout first.
 
 During a scale-up, Robin uses topology-aware classification to assign roles:
 
