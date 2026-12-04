@@ -37,6 +37,15 @@ func (r *RedkeyReconciler) reconcileScaleToZero(ctx context.Context, cluster *re
 		return ctrl.Result{}, err
 	}
 
+	// The cache may not yet show a config created moments ago (e.g. by a reconcile that observed a
+	// previous scale-up). Confirm with the API server before reporting the scale to zero as complete;
+	// the steady state for the current generation keeps reading from the cache only.
+	if len(configs) == 0 && !isScaledToZeroObserved(cluster) {
+		if configs, err = listConfigsFrom(ctx, r.apiReader(), cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Case A: No configs exist (fresh cluster with 0 primaries, or already fully cleaned up).
 	// Don't create anything — just ensure status reflects scaled-to-zero state.
 	if len(configs) == 0 {
@@ -69,7 +78,7 @@ func (r *RedkeyReconciler) reconcileScaleToZero(ctx context.Context, cluster *re
 
 	// Case C: Latest config has primaries=0 and is Applied — Robin finished cleanup.
 	// Now the operator cleans up its own objects.
-	if latestConfig.Status.ConfigPhase == redisv1.ConfigPhaseApplied {
+	if latestConfig.Status.ConfigPhase == redisv1.ConfigPhaseApplied && !hasConfigError(latestConfig) {
 		log.Info("Scale-to-zero config Applied, cleaning up operator objects", "cluster", cluster.Name)
 
 		if err := r.deleteRobinDeployment(ctx, cluster); err != nil {
@@ -87,7 +96,7 @@ func (r *RedkeyReconciler) reconcileScaleToZero(ctx context.Context, cluster *re
 		return ctrl.Result{RequeueAfter: r.ResyncInterval}, nil
 	}
 
-	// Case D: Config with primaries=0 exists but is not yet Applied — Robin is working.
+	// Case D: Config with primaries=0 exists but has not completed — Robin is working (or failed).
 	// Keep Robin alive and aggregate status.
 	log.Info("Waiting for Robin to complete scale-to-zero", "cluster", cluster.Name, "configPhase", latestConfig.Status.ConfigPhase)
 
@@ -97,7 +106,13 @@ func (r *RedkeyReconciler) reconcileScaleToZero(ctx context.Context, cluster *re
 	if err := r.ensureRobinDeployment(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.aggregateStatus(ctx, cluster, configs); err != nil {
+	// A failed scale-to-zero config must drive the status: selectActiveConfig would otherwise fall
+	// back to the previous Applied baseline and report it as Ready.
+	aggregated := configs
+	if hasConfigError(latestConfig) {
+		aggregated = configs[len(configs)-1:]
+	}
+	if err := r.aggregateStatus(ctx, cluster, aggregated); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: r.ResyncInterval}, nil
@@ -172,9 +187,16 @@ func (r *RedkeyReconciler) deleteAllConfigs(ctx context.Context, cluster *redisv
 	return nil
 }
 
-// updateStatusScaledToZero updates the Redkey status to reflect a scaled-to-zero state.
+// updateStatusScaledToZero updates the Redkey status to reflect a completed scale to zero.
+//
+// Health conditions are set to Unknown: data-plane checks do not apply while the cluster is
+// intentionally stopped, and any previous observation (positive or negative) is no longer valid.
+// The update is made against the reconcile snapshot, so its resourceVersion acts as a
+// precondition: a concurrent spec change makes it fail with a conflict instead of reporting a
+// scale to zero that no longer matches the desired state.
 func (r *RedkeyReconciler) updateStatusScaledToZero(ctx context.Context, cluster *redisv1.Redkey) error {
 	now := metav1.Now()
+	generation := cluster.Generation
 
 	cluster.Status.Replicas = 0
 	cluster.Status.Phase = redisv1.PhaseReady
@@ -182,25 +204,46 @@ func (r *RedkeyReconciler) updateStatusScaledToZero(ctx context.Context, cluster
 	cluster.Status.Substatus = redisv1.RedkeySubstatus{}
 	cluster.Status.Nodes = map[string]*redisv1.RedisNode{}
 	cluster.Status.LastUpdatedAt = &now
-	cluster.Status.ObservedGeneration = cluster.Generation
+	cluster.Status.ObservedGeneration = generation
 
 	conditions := cluster.Status.Conditions
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:   "Ready",
-		Status: metav1.ConditionTrue,
-		Reason: "ScaledToZero",
-	})
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:   "ConfigPending",
-		Status: metav1.ConditionFalse,
-		Reason: "ScaledToZero",
-	})
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:   "Error",
-		Status: metav1.ConditionFalse,
-		Reason: "ScaledToZero",
-	})
+	setCondition(&conditions, conditionReady, metav1.ConditionTrue, reasonScaledToZero, generation)
+	setCondition(&conditions, conditionConfigPending, metav1.ConditionFalse, reasonScaledToZero, generation)
+	setCondition(&conditions, conditionError, metav1.ConditionFalse, reasonScaledToZero, generation)
+	setHealthConditionsUnknown(&conditions, reasonScaledToZero, scaledToZeroHealthMessage, generation)
 	cluster.Status.Conditions = conditions
+
+	return r.Status().Update(ctx, cluster)
+}
+
+// isScaledToZeroObserved reports whether the status already reflects a completed scale to zero
+// for the current generation.
+func isScaledToZeroObserved(cluster *redisv1.Redkey) bool {
+	return hasScaledToZeroCondition(cluster) && cluster.Status.ObservedGeneration == cluster.Generation
+}
+
+func hasScaledToZeroCondition(cluster *redisv1.Redkey) bool {
+	ready := meta.FindStatusCondition(cluster.Status.Conditions, conditionReady)
+	return ready != nil && ready.Reason == reasonScaledToZero
+}
+
+// updateStatusScalingFromZero replaces the scale-to-zero conditions as soon as a scale-up is
+// observed, so a completed shutdown is never presented as confirmation of the new desired state
+// while the operator is still creating the new config (or failing to). Normal aggregation takes
+// over once a config exists. Status.ObservedGeneration is left untouched: it tracks the
+// generation whose config has been created and aggregated.
+func (r *RedkeyReconciler) updateStatusScalingFromZero(ctx context.Context, cluster *redisv1.Redkey) error {
+	now := metav1.Now()
+	generation := cluster.Generation
+
+	conditions := cluster.Status.Conditions
+	setCondition(&conditions, conditionReady, metav1.ConditionFalse, reasonScalingFromZero, generation)
+	setCondition(&conditions, conditionConfigPending, metav1.ConditionTrue, reasonScalingFromZero, generation)
+	setCondition(&conditions, conditionError, metav1.ConditionFalse, reasonScalingFromZero, generation)
+	setHealthConditionsUnknown(&conditions, reasonReconciling, "", generation)
+	cluster.Status.Conditions = conditions
+	cluster.Status.Phase = computePhaseFromConditions(conditions)
+	cluster.Status.LastUpdatedAt = &now
 
 	return r.Status().Update(ctx, cluster)
 }

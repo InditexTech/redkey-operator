@@ -38,7 +38,7 @@ The Redkey Operator controller-manager exposes a Prometheus-compatible `/metrics
 The metrics endpoint publishes two categories of metrics:
 
 1. **Standard controller-runtime metrics** — operational health of the reconciler, work queues, and the Kubernetes API client.
-2. **Custom business metrics** (proposed) — domain-specific signals about Redkey lifecycle, configuration changes, and readiness latency.
+2. **Custom business metrics** — domain-specific signals about the managed Redkey fleet: lifecycle phases, status conditions (`redkey_status_condition`), operations, configuration changes, and readiness latency. They are documented in [Managed Redkey Fleet metrics](observability.md#managed-redkey-fleet-metrics).
 
 ## Enabling and Disabling Metrics
 
@@ -113,6 +113,8 @@ An optional NetworkPolicy (`config/network-policy/allow-metrics-traffic.yaml`) r
 ### Prometheus ServiceMonitor
 
 A ServiceMonitor for Prometheus Operator is provided in `config/prometheus/monitor.yaml`. It targets the metrics service on port `http` (8080) over plain HTTP by default. When serving metrics over HTTPS, update the endpoint to `scheme: https`, add `bearerTokenFile` and the appropriate `tlsConfig`.
+
+Both this ServiceMonitor and the Helm chart's set `honorLabels: true`: the fleet metrics carry the managed Redkey's own `namespace` and `name` labels, which would otherwise be overwritten by the operator's target labels (and renamed to `exported_namespace`).
 
 ## Querying Metrics
 
