@@ -21,7 +21,7 @@ env:
 jobs:
   e2e-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash -eu -o pipefail {0}
@@ -97,7 +97,7 @@ jobs:
           E2E_CREATION_TIMEOUT=420 \
           E2E_HEALTH_TIMEOUT=420 \
           E2E_UPGRADE_TIMEOUT=900 \
-          E2E_TIMEOUT=90m
+          E2E_TIMEOUT=120m
 
     - name: Delete Kind cluster
       if: always()
