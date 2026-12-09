@@ -49,7 +49,12 @@ func ExecInPod(namespace, podName, command string) (string, string, error) {
 
 // ExecInPodContainer executes a command in a specific container of a pod.
 func ExecInPodContainer(namespace, podName, container, command string) (string, string, error) {
-	ctx := context.Background()
+	return ExecInPodContext(context.Background(), namespace, podName, container, command)
+}
+
+// ExecInPodContext executes a command in a container of a pod (the default one when container is
+// empty) and gives up when ctx is done, so background pollers cannot hang on an unresponsive pod.
+func ExecInPodContext(ctx context.Context, namespace, podName, container, command string) (string, string, error) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
 
@@ -70,6 +75,20 @@ func ExecInPodContainer(namespace, podName, container, command string) (string, 
 	}
 
 	return stdout.String(), stderr.String(), nil
+}
+
+// GetPodLogs returns the logs of a container of a pod (the default one when container is empty).
+func GetPodLogs(ctx context.Context, namespace, podName, container string) (string, error) {
+	clientset, _, err := GetClientSet()
+	if err != nil {
+		return "", err
+	}
+	opts := &corev1.PodLogOptions{Container: container}
+	raw, err := clientset.CoreV1().Pods(namespace).GetLogs(podName, opts).DoRaw(ctx)
+	if err != nil {
+		return "", fmt.Errorf("logs of pod %s/%s: %w", namespace, podName, err)
+	}
+	return string(raw), nil
 }
 
 func createExecutor(namespace, podName, container, command string) (remotecommand.Executor, error) {

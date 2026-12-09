@@ -91,12 +91,13 @@ func ParseClusterInfo(output string) ClusterInfo {
 
 // ClusterNode holds parsed redis CLUSTER NODES fields.
 type ClusterNode struct {
-	ID       string
-	IP       string
-	Port     int
-	Flags    string
-	MasterID string
-	Slots    []string
+	ID          string
+	IP          string
+	Port        int
+	Flags       string
+	MasterID    string
+	ConfigEpoch int64
+	Slots       []string
 }
 
 // IsReplica returns true if the node has the "slave" flag.
@@ -107,6 +108,53 @@ func (n ClusterNode) IsReplica() bool {
 // IsPrimary returns true if the node has the "master" flag.
 func (n ClusterNode) IsPrimary() bool {
 	return strings.Contains(n.Flags, "master")
+}
+
+// IsFailing returns true if the node is flagged "fail" or "fail?" (PFAIL).
+func (n ClusterNode) IsFailing() bool {
+	return strings.Contains(n.Flags, "fail")
+}
+
+// OwnedSlots returns the node's slots and slot ranges, without the importing/migrating markers.
+func (n ClusterNode) OwnedSlots() []string {
+	owned := make([]string, 0, len(n.Slots))
+	for _, s := range n.Slots {
+		if !strings.HasPrefix(s, "[") {
+			owned = append(owned, s)
+		}
+	}
+	return owned
+}
+
+// OpenSlots returns the importing/migrating markers ("[slot->-id]", "[slot-<-id]") of the node.
+func (n ClusterNode) OpenSlots() []string {
+	var open []string
+	for _, s := range n.Slots {
+		if strings.HasPrefix(s, "[") {
+			open = append(open, s)
+		}
+	}
+	return open
+}
+
+// SlotCount returns the number of slots the node owns.
+func (n ClusterNode) SlotCount() int {
+	count := 0
+	for _, s := range n.OwnedSlots() {
+		start, end, isRange := strings.Cut(s, "-")
+		first, err := strconv.Atoi(start)
+		if err != nil {
+			continue
+		}
+		last := first
+		if isRange {
+			if last, err = strconv.Atoi(end); err != nil {
+				continue
+			}
+		}
+		count += last - first + 1
+	}
+	return count
 }
 
 // ParseClusterNodes parses the output of CLUSTER NODES.
@@ -128,6 +176,7 @@ func ParseClusterNodes(output string) []ClusterNode {
 			Flags:    parts[2],
 			MasterID: parts[3],
 		}
+		node.ConfigEpoch, _ = strconv.ParseInt(parts[6], 10, 64)
 
 		// Parse IP:port@cport
 		addrParts := strings.Split(parts[1], "@")
@@ -274,6 +323,61 @@ func InsertKeys(namespace, podName string, count int, password ...string) error 
 		}
 	}
 	return nil
+}
+
+// KeyName returns the name of the i-th key written by InsertKeysBulk and the E2E writer pod.
+func KeyName(prefix string, i int) string {
+	return fmt.Sprintf("%s:%d", prefix, i)
+}
+
+// InsertKeysBulk sets the keys prefix:0..prefix:count-1 to their index in a single exec, piping the
+// commands to a cluster-aware redis-cli on the given pod.
+func InsertKeysBulk(namespace, podName, prefix string, count int) error {
+	cmd := fmt.Sprintf(`i=0; while [ $i -lt %d ]; do echo "SET %s:$i $i"; i=$((i+1)); done | redis-cli -c`,
+		count, prefix)
+	stdout, _, err := ExecInPod(namespace, podName, cmd)
+	if err != nil {
+		return fmt.Errorf("inserting %d keys %s:*: %w", count, prefix, err)
+	}
+	// Redirections print "-> Redirected to slot ..." lines; every SET must still reply OK.
+	ok := 0
+	for line := range strings.SplitSeq(stdout, "\n") {
+		if strings.TrimSpace(line) == "OK" {
+			ok++
+		}
+	}
+	if ok != count {
+		return fmt.Errorf("inserting keys %s:*: %d of %d SET replied OK, output:\n%s", prefix, ok, count, stdout)
+	}
+	return nil
+}
+
+// keyMarker prefixes the ECHO lines that ReadNodeKeys interleaves with the values.
+const keyMarker = "@@"
+
+// ReadNodeKeys returns the keys matching pattern stored on the Redis node of the given pod, with
+// their string values, in a single exec. It reads only that node: run it on every slot-owning
+// primary to read a whole cluster.
+func ReadNodeKeys(namespace, podName, pattern string) (map[string]string, error) {
+	cmd := fmt.Sprintf(`redis-cli --scan --pattern '%s' | while read -r k; do echo "ECHO %s$k"; echo "GET $k"; done `+
+		`| redis-cli`, pattern, keyMarker)
+	stdout, _, err := ExecInPod(namespace, podName, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("reading keys %q from %s: %w", pattern, podName, err)
+	}
+	// Each key is echoed as "@@<key>" and its value is the next line. An error reply prints an extra
+	// empty line, which is skipped because only the line right after a marker is a value.
+	values := map[string]string{}
+	lines := strings.Split(stdout, "\n")
+	for i := 0; i < len(lines)-1; i++ {
+		key, isMarker := strings.CutPrefix(lines[i], keyMarker)
+		if !isMarker {
+			continue
+		}
+		values[key] = lines[i+1]
+		i++
+	}
+	return values, nil
 }
 
 // GetDBSize returns the total number of unique keys across all primary pods by running DBSIZE.

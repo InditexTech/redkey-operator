@@ -22,19 +22,20 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// The Rolling N+1 upgrade picks the victim, its replicas and the destination by StatefulSet
-// ordinal: primaries at 0..P-1 and the replicas of primary p at P+p*R+r. A failover (node drain,
-// eviction, a preStop failover hook...) promotes the replica, and nothing restores that layout
-// afterwards. These specs swap the roles of the shard of ordinal 0 with a coordinated
-// CLUSTER FAILOVER, as a planned failover would, and then require the upgrade to keep every key.
-// The last variants disrupt a shard the upgrade has not processed yet and one it has already
-// upgraded, during the upgrade. Deleting a primary pod before its turn, as a node drain would,
-// recreates it with the new template, so the upgrade does not recycle it. On the ephemeral cluster
-// both disruptions delete the primary pod (it rejoins as an empty primary with a new node ID after
-// its replica took over); on the persistent one the first deletes the pod (it may keep its role)
-// and the second is a coordinated CLUSTER FAILOVER (the old primary rejoins as a replica).
-// In every variant the upgrade must keep every key and finish with the primaries back on
-// ordinals 0..P-1.
+// Robin creates a cluster with the primaries on ordinals 0..P-1 and the replicas of primary p on
+// P+p*R+r, but any failover (node drain, eviction, a preStop failover hook...) moves a shard to
+// another pod, and scaling up primaries adds shards on the highest ordinals. Robin 0.2.2 and
+// earlier picked the pods of each Rolling N+1 step by ordinal, so after a failover it recycled the
+// pod serving a shard and lost its data. These specs build such layouts and require the upgrade to
+// keep every key, every shard's slot range, and P primaries with R linked replicas each, whatever
+// the ordinals they end on:
+//   - a coordinated CLUSTER FAILOVER swaps the roles of a shard before the upgrade (ephemeral and
+//     persistent, then a second upgrade on the persistent cluster);
+//   - a scale-up from 3 to 4 primaries before the upgrade;
+//   - two replicas per primary, failing over to the first replica of one shard and the second
+//     replica of another;
+//   - disruptions during the upgrade, on a shard not processed yet and on one already upgraded.
+//
 // See https://github.com/InditexTech/redkey-robin/issues/92.
 //
 // Each variant has its own ordered container, so a failure does not skip the other variants or
@@ -45,9 +46,19 @@ var _ = Describe("Rolling N+1 upgrade after a failover swapped the roles (epheme
 		swappedRolesUpgradeSpecs("upgrade-swapped-ephemeral", false)
 	})
 
-var _ = Describe("Rolling N+1 upgrade after a failover swapped the roles (persistent, with replicas)",
+var _ = Describe("Rolling N+1 upgrades after failovers swapped the roles (persistent, with replicas)",
 	Ordered, Label("upgrade", "upgrade-swapped-roles"), func() {
 		swappedRolesUpgradeSpecs("upgrade-swapped-persistent", true)
+	})
+
+var _ = Describe("Rolling N+1 upgrade after scaling up primaries (ephemeral, with replicas)",
+	Ordered, Label("upgrade", "upgrade-swapped-roles"), func() {
+		scaledUpUpgradeSpecs("upgrade-scaled-ephemeral")
+	})
+
+var _ = Describe("Rolling N+1 upgrade after failovers with two replicas per primary (ephemeral)",
+	Ordered, Label("upgrade", "upgrade-swapped-roles"), func() {
+		twoReplicasFailoverUpgradeSpecs("upgrade-swapped-r2-ephemeral")
 	})
 
 var _ = Describe("Rolling N+1 upgrade with a pod deletion and a failover during the upgrade "+
@@ -60,6 +71,53 @@ var _ = Describe("Rolling N+1 upgrade with primary pods deleted during the upgra
 		midUpgradeFailoverSpecs("upgrade-midfailover-ephemeral", false)
 	})
 
+const (
+	// upgradeKeyPrefix prefixes the keys the upgrade specs insert and check: upg:0, upg:1, ...
+	upgradeKeyPrefix = "upg"
+	// upgradeKeyCount is how many upg:* keys the specs insert.
+	upgradeKeyCount = 60
+)
+
+// isShardStep returns true for the substatus of a Rolling N+1 step working on a shard: the
+// shard-by-shard values, and DrainingNode of the slot-migration upgrade of Robin 0.2.x.
+func isShardStep(substatus string) bool {
+	switch substatus {
+	case redkeyv1beta1.SubstatusUpgradeSyncingReplicas, redkeyv1beta1.SubstatusFailingOver,
+		redkeyv1beta1.SubstatusUpgradeRollingUpdate, redkeyv1beta1.SubstatusUpgradeReleasingExtraNodes,
+		redkeyv1beta1.SubstatusUpgradeResharding:
+		return true
+	}
+	return false
+}
+
+// keyIndexes returns 0..count-1.
+func keyIndexes(count int) []int {
+	indexes := make([]int, count)
+	for i := range indexes {
+		indexes[i] = i
+	}
+	return indexes
+}
+
+// readClusterKeys returns the keys matching pattern served by the slot owners of the cluster,
+// including the extra pods of an upgrade that has not finished.
+func readClusterKeys(ctx context.Context, clusterName, namespace, pattern string) map[string]string {
+	var values map[string]string
+	Eventually(func() error {
+		var err error
+		values, err = framework.ReadClusterKeys(ctx, k8sClient, namespace, clusterName, pattern)
+		return err
+	}, 2*time.Minute, framework.DefaultPollInterval).Should(Succeed())
+	return values
+}
+
+// missingUpgradeKeys returns the keys upg:0..upg:upgradeKeyCount-1 that the cluster does not serve
+// with their value.
+func missingUpgradeKeys(ctx context.Context, clusterName, namespace string) []string {
+	values := readClusterKeys(ctx, clusterName, namespace, upgradeKeyPrefix+":*")
+	return framework.MissingKeys(values, upgradeKeyPrefix, keyIndexes(upgradeKeyCount))
+}
+
 // expectRedisRoles asserts that each pod reports the given role ("master" or "slave").
 func expectRedisRoles(g Gomega, namespace string, roles map[string]string) {
 	for pod, want := range roles {
@@ -69,64 +127,69 @@ func expectRedisRoles(g Gomega, namespace string, roles map[string]string) {
 	}
 }
 
-// myselfNode returns the node's own entry of its CLUSTER NODES.
-func myselfNode(g Gomega, namespace, podName string) framework.ClusterNode {
-	nodes, err := framework.GetClusterNodes(namespace, podName)
-	g.Expect(err).NotTo(HaveOccurred())
-	for _, n := range nodes {
-		if strings.Contains(n.Flags, "myself") {
-			return n
-		}
-	}
-	g.Expect(nodes).To(ContainElement(HaveField("Flags", ContainSubstring("myself"))),
-		"CLUSTER NODES of %s has no myself entry", podName)
-	return framework.ClusterNode{}
+// shardTopology waits until the cluster has primaries slot owners with replicasPerPrimary linked
+// replicas each, and returns its topology.
+func shardTopology(
+	ctx context.Context, clusterName, namespace string, primaries, replicasPerPrimary int,
+) *framework.Topology {
+	var t *framework.Topology
+	Eventually(func(g Gomega) {
+		var err error
+		t, err = framework.GetTopology(ctx, k8sClient, namespace, clusterName)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(t.Verify(primaries, replicasPerPrimary)).To(Succeed())
+	}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
+	_, _ = fmt.Fprintf(GinkgoWriter, "Topology of %s: %s\n", clusterName, t)
+	return t
 }
 
-// expectCanonicalLayout asserts the ordinal layout the Rolling N+1 upgrade relies on: ordinals
-// 0..P-1 are primaries serving slots and ordinal P+p*R+r replicates ordinal p.
-func expectCanonicalLayout(g Gomega, namespace, clusterName string, primaries, replicasPerPrimary int) {
-	pod := func(o int) string { return fmt.Sprintf("%s-%d", clusterName, o) }
-	for p := range primaries {
-		primary := myselfNode(g, namespace, pod(p))
-		g.Expect(primary.IsReplica()).To(BeFalse(), "%s should be a primary", pod(p))
-		g.Expect(primary.Slots).NotTo(BeEmpty(), "%s should serve slots", pod(p))
-		for r := range replicasPerPrimary {
-			o := primaries + p*replicasPerPrimary + r
-			replica := myselfNode(g, namespace, pod(o))
-			g.Expect(replica.IsReplica()).To(BeTrue(), "%s should be a replica", pod(o))
-			g.Expect(replica.MasterID).To(Equal(primary.ID), "%s should replicate %s", pod(o), pod(p))
+// expectRoleTopology waits until the cluster has primaries slot owners with replicasPerPrimary
+// linked replicas each, all on the StatefulSet's update revision, and, when ranges is not nil,
+// with exactly those slot ranges per shard.
+func expectRoleTopology(
+	ctx context.Context, clusterName, namespace string, primaries, replicasPerPrimary int, ranges []string,
+) {
+	By("verifying the role topology and the slot range of each shard")
+	Eventually(func(g Gomega) {
+		t, err := framework.GetTopology(ctx, k8sClient, namespace, clusterName)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(t.Verify(primaries, replicasPerPrimary)).To(Succeed(), "topology: %s", t)
+		if ranges != nil {
+			g.Expect(t.SlotRanges()).To(Equal(ranges), "the slot range of each shard must not change: %s", t)
 		}
-	}
+	}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
 }
 
-// createReplicatedCluster creates a 3x1 cluster, optionally persistent, and inserts keyCount keys.
-func createReplicatedCluster(ctx context.Context, clusterName, namespace string, persistent bool, keyCount int) {
+// createReplicatedCluster creates a 3-primary cluster, optionally persistent, and inserts the keys
+// upg:0..upg:upgradeKeyCount-1.
+func createReplicatedCluster(
+	ctx context.Context, clusterName, namespace string, persistent bool, replicasPerPrimary int,
+) {
+	const primaries = 3
 	opts := framework.DefaultClusterOptions(clusterName, namespace)
 	if persistent {
 		opts = opts.WithPVC("100Mi").WithPersistence()
 	}
-	opts.Primaries = 3
-	opts.ReplicasPerPrimary = 1
+	opts.Primaries = int32(primaries)
+	opts.ReplicasPerPrimary = int32(replicasPerPrimary)
 	opts.PurgeKeysOnRebalance = new(false)
 
 	_, err := framework.CreateRedkey(ctx, k8sClient, opts)
 	Expect(err).NotTo(HaveOccurred())
-	waitForScaledCluster(ctx, clusterName, namespace, 6)
+	waitForScaledCluster(ctx, clusterName, namespace, primaries*(1+replicasPerPrimary))
 
 	By("inserting keys that must survive the upgrade")
-	Expect(framework.InsertKeys(namespace, clusterName+"-0", keyCount)).To(Succeed())
-	Expect(countPrimaryKeys(ctx, clusterName, namespace)).To(BeNumerically(">=", keyCount))
+	Expect(framework.InsertKeysBulk(namespace, clusterName+"-0", upgradeKeyPrefix, upgradeKeyCount)).To(Succeed())
+	Expect(missingUpgradeKeys(ctx, clusterName, namespace)).To(BeEmpty())
 }
 
 // triggerImageUpgrade changes the Redis image and waits for the operator to create the new config.
-func triggerImageUpgrade(ctx context.Context, key types.NamespacedName) {
-	newImage := getRedisUpgradeImage()
+func triggerImageUpgrade(ctx context.Context, key types.NamespacedName, image string) {
 	prevMaxSeq := maxConfigSequence(ctx, key.Name, key.Namespace)
 
-	By(fmt.Sprintf("updating cluster image to %s", newImage))
+	By(fmt.Sprintf("updating cluster image to %s", image))
 	updateClusterTopology(ctx, key, func(c *redkeyv1beta1.Redkey) {
-		c.Spec.Image = newImage
+		c.Spec.Image = image
 	})
 	Eventually(func() int { return maxConfigSequence(ctx, key.Name, key.Namespace) },
 		30*time.Second, time.Second).Should(BeNumerically(">", prevMaxSeq),
@@ -149,6 +212,16 @@ func waitForUpgradeStep(
 	}, framework.UpgradeTimeout, time.Second).Should(Succeed())
 }
 
+// waitForHealthy waits until the Redkey reports the Healthy condition.
+func waitForHealthy(ctx context.Context, clusterName, namespace string) {
+	By("waiting for the Redkey to report Healthy")
+	Eventually(func(g Gomega) {
+		rk := &redkeyv1beta1.Redkey{}
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: namespace}, rk)).To(Succeed())
+		g.Expect(meta.IsStatusConditionTrue(rk.Status.Conditions, redkeyv1beta1.ConditionHealthy)).To(BeTrue())
+	}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
+}
+
 // failoverReplica runs a coordinated CLUSTER FAILOVER on a replica, as a planned failover would,
 // and waits until it is a primary.
 func failoverReplica(namespace, podName string) {
@@ -160,21 +233,6 @@ func failoverReplica(namespace, podName string) {
 	}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
 	Eventually(func(g Gomega) { expectRedisRoles(g, namespace, map[string]string{podName: "master"}) },
 		30*time.Second, time.Second).Should(Succeed())
-}
-
-// countPrimaryKeys returns the keys held by the primaries among all current Redis pods, including
-// the extra pods of an upgrade that has not finished.
-func countPrimaryKeys(ctx context.Context, clusterName, namespace string) int {
-	var dbSize int
-	Eventually(func() error {
-		podNames, err := framework.GetRedisPodNames(ctx, k8sClient, clusterName, namespace, 0)
-		if err != nil {
-			return err
-		}
-		dbSize, err = framework.GetDBSize(namespace, podNames)
-		return err
-	}, 2*time.Minute, framework.DefaultPollInterval).Should(Succeed())
-	return dbSize
 }
 
 // maxConfigSequence returns the highest RedkeyConfig sequence of the cluster.
@@ -194,6 +252,11 @@ type upgradeSpecContext struct {
 	ctx       context.Context
 	ns        *corev1.Namespace
 	clusterNs string
+}
+
+// key returns the namespaced name of the cluster.
+func (sc *upgradeSpecContext) key(clusterName string) types.NamespacedName {
+	return types.NamespacedName{Name: clusterName, Namespace: sc.clusterNs}
 }
 
 // setupUpgradeSpecContext registers the namespace lifecycle of an Ordered container.
@@ -221,65 +284,135 @@ func setupUpgradeSpecContext(clusterName string) *upgradeSpecContext {
 	return sc
 }
 
-// expectUpgradeKeepsDataAndLayout waits for the upgrade to finish and checks that no key was lost
-// and that the primaries are back on ordinals 0..P-1.
-func expectUpgradeKeepsDataAndLayout(ctx context.Context, clusterName, namespace string, keyCount int) {
+// expectUpgradeKeepsData waits for the upgrade to finish and checks that no key was lost and that
+// the cluster ends with primaries slot owners, replicasPerPrimary linked replicas each, and the
+// given slot ranges per shard.
+func expectUpgradeKeepsData(
+	ctx context.Context, clusterName, namespace string, primaries, replicasPerPrimary int, ranges []string,
+) {
 	By("waiting for the rolling upgrade to finish")
 	_, upgradeErr := framework.WaitForActiveConfigApplied(ctx, k8sClient, clusterName, namespace,
 		framework.UpgradeTimeout)
 
-	// Count the keys even if the upgrade did not finish, so a stalled upgrade still reports
+	// Check the keys even if the upgrade did not finish, so a stalled upgrade still reports
 	// whether data was lost.
-	dbSize := countPrimaryKeys(ctx, clusterName, namespace)
-	_, _ = fmt.Fprintf(GinkgoWriter, "Keys after rolling upgrade (%s): %d of %d, upgrade error: %v\n",
-		clusterName, dbSize, keyCount, upgradeErr)
-	Expect(dbSize).To(BeNumerically(">=", keyCount),
-		"Rolling N+1 upgrade must preserve all data after a failover swapped the roles")
+	missing := missingUpgradeKeys(ctx, clusterName, namespace)
+	_, _ = fmt.Fprintf(GinkgoWriter, "Keys after rolling upgrade (%s): %d of %d missing %v, upgrade error: %v\n",
+		clusterName, len(missing), upgradeKeyCount, missing, upgradeErr)
+	Expect(missing).To(BeEmpty(), "the Rolling N+1 upgrade must preserve every key")
 	Expect(upgradeErr).NotTo(HaveOccurred(), "the rolling upgrade did not finish")
-	waitForScaledCluster(ctx, clusterName, namespace, 6)
-
-	By("verifying the primaries are back on ordinals 0..P-1")
-	Eventually(func(g Gomega) { expectCanonicalLayout(g, namespace, clusterName, 3, 1) },
-		framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
+	waitForScaledCluster(ctx, clusterName, namespace, primaries*(1+replicasPerPrimary))
+	expectRoleTopology(ctx, clusterName, namespace, primaries, replicasPerPrimary, ranges)
 }
 
-// swappedRolesUpgradeSpecs registers the specs of one variant inside an Ordered container.
+// swappedRolesUpgradeSpecs registers the specs of one variant inside an Ordered container: a
+// coordinated failover swaps the roles of the shard of ordinal 0 before the upgrade. The persistent
+// variant then swaps the roles of another shard and upgrades back to the previous image.
 func swappedRolesUpgradeSpecs(clusterName string, persistent bool) {
-	const keyCount = 60
 	ordinal0 := clusterName + "-0"
 	replicaOfOrdinal0 := clusterName + "-3" // P + 0*R + 0
 	swapped := map[string]string{replicaOfOrdinal0: "master", ordinal0: "slave"}
+	var ranges []string
 
 	sc := setupUpgradeSpecContext(clusterName)
 
 	It("creates the cluster and inserts data", func() {
-		createReplicatedCluster(sc.ctx, clusterName, sc.clusterNs, persistent, keyCount)
+		createReplicatedCluster(sc.ctx, clusterName, sc.clusterNs, persistent, 1)
 	})
 
 	It("swaps the roles of the shard of ordinal 0 with a coordinated failover", func() {
-		By(fmt.Sprintf("verifying the ordinal layout: %s replicates %s", replicaOfOrdinal0, ordinal0))
-		Eventually(func(g Gomega) { expectCanonicalLayout(g, sc.clusterNs, clusterName, 3, 1) },
-			framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
+		By(fmt.Sprintf("verifying the creation layout: %s replicates %s", replicaOfOrdinal0, ordinal0))
+		Eventually(func(g Gomega) {
+			expectRedisRoles(g, sc.clusterNs, map[string]string{ordinal0: "master", replicaOfOrdinal0: "slave"})
+		}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
+		t := shardTopology(sc.ctx, clusterName, sc.clusterNs, 3, 1)
+		owner, _ := t.Pod(ordinal0)
+		Expect(t.ReplicasOf(owner.Myself.ID)).To(ConsistOf(HaveField("Pod", replicaOfOrdinal0)))
 
 		failoverReplica(sc.clusterNs, replicaOfOrdinal0)
 		Eventually(func(g Gomega) { expectRedisRoles(g, sc.clusterNs, swapped) },
 			framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
-
-		By("waiting for the Redkey to report Healthy with the swapped roles")
-		Eventually(func(g Gomega) {
-			rk := &redkeyv1beta1.Redkey{}
-			g.Expect(k8sClient.Get(sc.ctx, types.NamespacedName{Name: clusterName, Namespace: sc.clusterNs}, rk)).To(Succeed())
-			g.Expect(meta.IsStatusConditionTrue(rk.Status.Conditions, redkeyv1beta1.ConditionHealthy)).To(BeTrue())
-		}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
+		waitForHealthy(sc.ctx, clusterName, sc.clusterNs)
 
 		By("verifying the roles stay swapped over several Robin reconcile cycles")
 		Consistently(func(g Gomega) { expectRedisRoles(g, sc.clusterNs, swapped) },
 			30*time.Second, 5*time.Second).Should(Succeed())
+		ranges = shardTopology(sc.ctx, clusterName, sc.clusterNs, 3, 1).SlotRanges()
 	})
 
-	It("upgrades the Redis image preserving all data and restoring the layout", func() {
-		triggerImageUpgrade(sc.ctx, types.NamespacedName{Name: clusterName, Namespace: sc.clusterNs})
-		expectUpgradeKeepsDataAndLayout(sc.ctx, clusterName, sc.clusterNs, keyCount)
+	It("upgrades the Redis image preserving all data and the shards", func() {
+		triggerImageUpgrade(sc.ctx, sc.key(clusterName), getRedisUpgradeImage())
+		expectUpgradeKeepsData(sc.ctx, clusterName, sc.clusterNs, 3, 1, ranges)
+	})
+
+	if !persistent {
+		return
+	}
+
+	It("swaps the roles of another shard and upgrades back to the previous image", func() {
+		t := shardTopology(sc.ctx, clusterName, sc.clusterNs, 3, 1)
+		owners := t.SlotOwners()
+		replica := t.ReplicasOf(owners[len(owners)-1].Myself.ID)[0]
+		failoverReplica(sc.clusterNs, replica.Pod)
+		waitForHealthy(sc.ctx, clusterName, sc.clusterNs)
+		ranges = shardTopology(sc.ctx, clusterName, sc.clusterNs, 3, 1).SlotRanges()
+
+		triggerImageUpgrade(sc.ctx, sc.key(clusterName), framework.GetRedisImage())
+		expectUpgradeKeepsData(sc.ctx, clusterName, sc.clusterNs, 3, 1, ranges)
+	})
+}
+
+// scaledUpUpgradeSpecs registers specs that scale a 3x1 cluster up to 4 primaries, which adds the
+// new shard on the highest ordinals, and then upgrade it.
+func scaledUpUpgradeSpecs(clusterName string) {
+	var ranges []string
+
+	sc := setupUpgradeSpecContext(clusterName)
+
+	It("creates the cluster and inserts data", func() {
+		createReplicatedCluster(sc.ctx, clusterName, sc.clusterNs, false, 1)
+	})
+
+	It("scales up from 3 to 4 primaries preserving data", func() {
+		updateClusterTopology(sc.ctx, sc.key(clusterName), func(c *redkeyv1beta1.Redkey) {
+			c.Spec.Primaries = 4
+		})
+		waitForScaledCluster(sc.ctx, clusterName, sc.clusterNs, 8)
+		ranges = shardTopology(sc.ctx, clusterName, sc.clusterNs, 4, 1).SlotRanges()
+		Expect(missingUpgradeKeys(sc.ctx, clusterName, sc.clusterNs)).To(BeEmpty())
+	})
+
+	It("upgrades the Redis image preserving all data and the shards", func() {
+		triggerImageUpgrade(sc.ctx, sc.key(clusterName), getRedisUpgradeImage())
+		expectUpgradeKeepsData(sc.ctx, clusterName, sc.clusterNs, 4, 1, ranges)
+	})
+}
+
+// twoReplicasFailoverUpgradeSpecs registers specs that fail over to the first replica of one shard
+// and to the second replica of another on a 3x2 cluster, and then upgrade it.
+func twoReplicasFailoverUpgradeSpecs(clusterName string) {
+	var ranges []string
+
+	sc := setupUpgradeSpecContext(clusterName)
+
+	It("creates the cluster and inserts data", func() {
+		createReplicatedCluster(sc.ctx, clusterName, sc.clusterNs, false, 2)
+	})
+
+	It("fails over to the first replica of a shard and to the second replica of another", func() {
+		t := shardTopology(sc.ctx, clusterName, sc.clusterNs, 3, 2)
+		owners := t.SlotOwners()
+		first := t.ReplicasOf(owners[0].Myself.ID)[0]
+		second := t.ReplicasOf(owners[1].Myself.ID)[1]
+		failoverReplica(sc.clusterNs, first.Pod)
+		failoverReplica(sc.clusterNs, second.Pod)
+		waitForHealthy(sc.ctx, clusterName, sc.clusterNs)
+		ranges = shardTopology(sc.ctx, clusterName, sc.clusterNs, 3, 2).SlotRanges()
+	})
+
+	It("upgrades the Redis image preserving all data and the shards", func() {
+		triggerImageUpgrade(sc.ctx, sc.key(clusterName), getRedisUpgradeImage())
+		expectUpgradeKeepsData(sc.ctx, clusterName, sc.clusterNs, 3, 2, ranges)
 	})
 }
 
@@ -306,30 +439,23 @@ func recreatePod(ctx context.Context, namespace, podName string) {
 		pod := &corev1.Pod{}
 		g.Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
 		g.Expect(pod.UID).NotTo(Equal(old.UID), "%s not recreated yet", podName)
-		ready := false
-		for _, c := range pod.Status.Conditions {
-			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
-				ready = true
-			}
-		}
-		g.Expect(ready).To(BeTrue(), "%s not Ready yet", podName)
+		g.Expect(framework.IsPodReady(pod)).To(BeTrue(), "%s not Ready yet", podName)
 	}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
 }
 
 // midUpgradeFailoverSpecs registers the specs of a variant that disrupts shards during the upgrade,
-// on a 3x1 cluster. The upgrade processes partitions 2, 1 and 0 in that order:
-//   - while it works on partition 2 or 1, pod 0 (not processed yet) is deleted, so it comes back
-//     with the new template and is not recycled. On the ephemeral cluster ordinal 3 takes over
-//     shard 0, so ordinal 0 must get it back before its own reshard;
-//   - once it works on partition 0, ordinal 5 (the replica of the already upgraded ordinal 2,
-//     which by then serves the slots of partition 1) takes over, so ordinal 2 must get them back
-//     before the final replica rebalance.
+// on a 3x1 cluster created with the primaries on ordinals 0..2. The upgrade walks partitions 2, 1
+// and 0, starting with the shard on the highest ordinals:
+//   - while it works on partition 2 or 1, the shard of ordinal 0 (not processed yet) is disrupted:
+//     its primary pod is deleted, so it comes back with the new template;
+//   - once it works on partition 0, the shard on ordinals 2 and 5 (already upgraded, with its
+//     primary on ordinal 2) is disrupted: ordinal 5 takes it over.
+//
+// On the ephemeral cluster both disruptions delete the primary pod, which rejoins empty with a new
+// node ID after its replica took over. On the persistent one the first recreates the pod (it may
+// keep its role) and the second is a coordinated CLUSTER FAILOVER (the old primary stays a replica).
 func midUpgradeFailoverSpecs(clusterName string, persistent bool) {
-	const keyCount = 60
-	isMigrating := func(substatus string) bool {
-		return substatus == redkeyv1beta1.SubstatusUpgradeResharding ||
-			substatus == redkeyv1beta1.SubstatusUpgradeRollingUpdate
-	}
+	var ranges []string
 
 	sc := setupUpgradeSpecContext(clusterName)
 
@@ -349,24 +475,28 @@ func midUpgradeFailoverSpecs(clusterName string, persistent bool) {
 	}
 
 	It("creates the cluster and inserts data", func() {
-		createReplicatedCluster(sc.ctx, clusterName, sc.clusterNs, persistent, keyCount)
+		createReplicatedCluster(sc.ctx, clusterName, sc.clusterNs, persistent, 1)
+		ranges = shardTopology(sc.ctx, clusterName, sc.clusterNs, 3, 1).SlotRanges()
 	})
 
 	It("upgrades the Redis image with disruptions during the upgrade, preserving all data", func() {
-		triggerImageUpgrade(sc.ctx, types.NamespacedName{Name: clusterName, Namespace: sc.clusterNs})
+		triggerImageUpgrade(sc.ctx, sc.key(clusterName), getRedisUpgradeImage())
 
 		By("disrupting the shard of ordinal 0 before the upgrade reaches it")
 		waitForUpgradeStep(sc.ctx, clusterName, sc.clusterNs, func(substatus string, partition int) bool {
-			return isMigrating(substatus) && partition >= 1
+			return isShardStep(substatus) && partition >= 1
 		})
 		disruptShard0()
 
-		By("disrupting the shard of ordinal 2 after the upgrade processed it")
+		By("disrupting the shard on ordinals 2 and 5 after the upgrade processed it")
 		waitForUpgradeStep(sc.ctx, clusterName, sc.clusterNs, func(substatus string, partition int) bool {
-			return isMigrating(substatus) && partition == 0
+			return isShardStep(substatus) && partition == 0
 		})
+		Eventually(func(g Gomega) {
+			expectRedisRoles(g, sc.clusterNs, map[string]string{clusterName + "-2": "master", clusterName + "-5": "slave"})
+		}, framework.HealthTimeout, time.Second).Should(Succeed())
 		disruptShard2()
 
-		expectUpgradeKeepsDataAndLayout(sc.ctx, clusterName, sc.clusterNs, keyCount)
+		expectUpgradeKeepsData(sc.ctx, clusterName, sc.clusterNs, 3, 1, ranges)
 	})
 }

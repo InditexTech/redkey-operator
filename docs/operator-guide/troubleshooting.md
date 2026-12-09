@@ -39,26 +39,32 @@ You can find the node IP information by running the [nodes command](#gathering-n
 ### An upgrade is stuck on a partition
 
 During a [Rolling N+1 upgrade](upgrade.md) the cluster status stays `Upgrading` and the
-`substatus.upgradingPartition` does not advance over several reconcile intervals. Robin
-deliberately refuses to advance to the next partition while the topology is inconsistent,
-so this usually means a previous reshard left the cluster in a bad state. Common causes:
+`substatus.upgradingPartition` does not advance over several reconcile intervals. Robin logs why
+it waits on every reconcile (`Rolling upgrade: waiting` with a `reason`, or `Rolling upgrade:
+blocked`). The step in progress, with the pods the shard moves from and to, is in the
+`<cluster>-upgrade-state` ConfigMap; do not delete it. Common causes:
 
-- **Open slots** left in a `MIGRATING`/`IMPORTING` state by an interrupted reshard. Run
-  the [check command](#check-the-cluster) — if it reports open slots, run the
-  [fix command](#fixing-the-cluster). Robin also runs `redis-cli --cluster fix`
-  automatically before each reshard, so confirm the source node can be reached.
-- **Dead/`FAIL` nodes** from earlier recycles that were not cleaned up, causing reshard
-  timeouts. Run the [check command](#check-the-cluster); if you see nodes in `fail` state,
-  [forget them](#forget-a-node) from every surviving member.
-- **Gossip not converged** — a recycled pod has not yet been recognised by all peers.
-  Verify the IPs with the [nodes command](#gathering-nodes-information) and, if needed,
-  issue a [cluster meet](#cluster-meet) from a healthy node.
-- **A replica that never synced** — Robin waits for `master_link_status:up` before
-  treating a replica as HA. Check `redis-cli -h <pod> INFO replication`; a replica stuck
-  at `master_link_status:down` points to a connectivity or auth problem with its primary.
+- **A pod is not ready or not reachable.** Robin only acts when every pod of the cluster,
+  regular and extra, is Ready. Check `kubectl get pods`.
+- **A reserve pod was OOM-killed** while receiving the shard (`were OOM-killed` in the reason).
+  The new pod template may not have enough memory for the shard's dataset: raise the memory
+  limit in a new change, or delete the pod to retry.
+- **A replica that never synced** — Robin waits for `master_link_status:up` and no sync in
+  progress. Check `redis-cli -h <pod> INFO replication`; a replica stuck at
+  `master_link_status:down` points to a connectivity or auth problem with its primary, or to
+  `client-output-buffer-limit replica` cutting a long full synchronization under heavy writes.
+- **A failover does not complete.** A coordinated `CLUSTER FAILOVER` needs the shard's primary to
+  be reachable and a majority of primaries to vote. Check the [nodes command](#gathering-nodes-information)
+  for nodes in `fail` state.
+- **The upgrade was started by Robin 0.2.x** (`cannot resume an upgrade started by an older Robin`
+  in the logs, substatus `DrainingNode`, `MovingLastSlots` or `RollingUpdate` without the
+  ConfigMap). Restore the previous Robin image until the upgrade finishes, then update Robin.
+- **Blocked: a shard has more replicas than expected and no record.** A transfer was interrupted
+  and the record was deleted. Robin does not guess which pods to recycle: restore the topology
+  manually (each shard with `replicasPerPrimary` replicas) and Robin starts a new step.
 
-Once the underlying inconsistency is fixed, Robin resumes the upgrade from the last
-recorded substatus on the next reconcile — no manual status edit is required.
+Once the underlying cause is fixed, Robin resumes the recorded step on the next reconcile — no
+manual status edit is required.
 
 ## Cluster manager commands
 
