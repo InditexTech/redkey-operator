@@ -1,0 +1,47 @@
+AGENTS.md
+  s_00d6d1a4b466b8::t_57b7aa2e4ee9ab 270-272,282-292,339
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_4807f23f75629b 16-20,27-28
+docs/operator-guide/scaling.md
+  s_00d6d1a4b466b8::t_e25963495c96e7 73-76,141-158,160,163-165
+docs/operator-guide/troubleshooting.md
+  s_00d6d1a4b466b8::t_94260e6e9b0247 42-67
+docs/operator-guide/upgrade.md
+  s_00d6d1a4b466b8::t_76b980647308d2 61-65,69,74-128,138-168,172-190,197-200,210-212,238,252-253,256-257,271-272
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_12609c7e29f5ec 211-217,298,300,386-391,393,400,404-414
+test/e2e/framework/failprobe.go
+  s_00d6d1a4b466b8::t_704daa82c64511 1-195
+test/e2e/framework/kubeclient.go
+  s_00d6d1a4b466b8::t_a78193cc46ff93 52-57,80-93
+test/e2e/framework/redisclient.go
+  s_00d6d1a4b466b8::t_413a8231ef8b1d 94-100,113-159,179,328-382
+test/e2e/framework/robin.go
+  s_00d6d1a4b466b8::t_3461f4d99d4961 1-199
+test/e2e/framework/topology.go
+  s_00d6d1a4b466b8::t_fd2eb9af1a71a3 1-319
+test/e2e/framework/writer.go
+  s_00d6d1a4b466b8::t_9d6b3322a7f7d1 1-182
+test/e2e/scaling_test.go
+  s_00d6d1a4b466b8::t_9b5035e7329077 349-397
+test/e2e/upgrade_disruptions_test.go
+  s_00d6d1a4b466b8::t_3ac11bc952ea72 1-254
+test/e2e/upgrade_swapped_roles_test.go
+  s_00d6d1a4b466b8::t_2f3de56f978818 25-38,49,54-63,74-120,130-143,146-158,160,163-168,173-174,179,182-183,187,190,192,215-224,257-261,287-292,297,299-302,304-305,308-310,315,320,324-330,335,340-399,402-415,442,447-456,458,478-479,483,487,491,493,495-497,500
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "03d2058afbd5c6c3c30d7a7db99c401bcbad9bcc",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
