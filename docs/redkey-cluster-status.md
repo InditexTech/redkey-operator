@@ -20,6 +20,7 @@ the precise semantics and how they relate.
 - [Phase, Status and Substatus](#phase-status-and-substatus)
 - [Status codes](#status-codes)
 - [Cluster health conditions](#cluster-health-conditions)
+  - [Lifecycle conditions and reasons](#lifecycle-conditions-and-reasons)
 - [Redkey Cluster creation Status transitions](#redkey-cluster-creation-status-transitions)
 - [Configuration change detection](#configuration-change-detection)
   - [Change categories](#change-categories)
@@ -89,7 +90,7 @@ The implemented status are:
   - the images set in Redkey under spec and the image set in the StatefulSet object are not the same.
 - **ScalingDown**: The cluster enters in this status to remove excess nodes. Redkey nodes (primaries * replicas per primary) > StatefulSet replicas.
 - **ScalingUp**: The cluster enters in this status to create the needed nodes to equal the desired nodes with the current nodes. Redkey primaries * replicas per primary < StatefulSet replicas.
-- **ScalingToZero**: The cluster is being scaled to zero primaries. Robin is deleting all its managed objects (StatefulSet, Service, ConfigMap, PDB, optionally PVCs). Once complete, all infrastructure is removed and the cluster reaches Ready with 0 replicas.
+- **ScalingToZero**: The cluster is being scaled to zero primaries. Robin is deleting all its managed objects (StatefulSet, Service, ConfigMap, PDB, optionally PVCs). Once complete, all infrastructure is removed and the cluster reaches Ready with 0 replicas, its `Ready` condition has reason `ScaledToZero` and its health conditions are `Unknown` (see [Lifecycle conditions and reasons](#lifecycle-conditions-and-reasons)).
 - **Error**: An error is detected in the cluster. The operator tries to recover the cluster from error checking the configuration and/or scaling the cluster.
   - Storage capacity mismatch.
   - Storage class mismatch.
@@ -125,6 +126,43 @@ stale, so the conditions are reported as `Unknown` (reason `Reconciling`) until 
 back to `Ready`. While the health-reconciler is actively remediating an applied cluster, the
 informational [`Remediating`](#substatus-values-reference) substatus is shown (with `Status` still
 `Ready`), so `kubectl get rk -o wide -w` surfaces that the data plane is not yet fully quiescent.
+
+Once a cluster has been [scaled to zero](operator-guide/scaling.md#scale-to-zero), every health
+condition is `Unknown` with reason `ScaledToZero`: there is no data plane to check, and any previous
+observation, positive or negative, no longer applies. `Unknown` here does not indicate a failed
+shutdown. The conditions are not set to `True` either, because that would change their meaning
+(e.g. `SlotsCovered=True` means that all slots are assigned); that the desired state is satisfied is
+already expressed by `Ready`.
+
+### Lifecycle conditions and reasons
+
+The lifecycle conditions from which `Phase` is derived are written by the Operator:
+
+| Condition | `True` means |
+|-----------|--------------|
+| `Ready` | The desired configuration has been applied (or the scale to zero has completed) |
+| `ConfigPending` | A configuration change has not been applied yet |
+| `Error` | The configuration could not be applied |
+
+Their reason tells where the value comes from:
+
+| Reason | Meaning |
+|--------|---------|
+| `StatusAggregated` | Mirrored from the active `RedkeyConfig` (normal operation, including a scale to zero still pending, in progress or failing) |
+| `ScaledToZero` | The scale to zero has completed: `Ready=True`, `ConfigPending=False`, `Error=False`, and every health condition `Unknown` |
+| `ScalingFromZero` | A scale-up from zero has been observed and its `RedkeyConfig` is not aggregated yet: `Ready=False`, `ConfigPending=True`, `Error=False`, health `Unknown/Reconciling` |
+
+`Ready=True` with reason `ScaledToZero` is the only reliable signal that a Redkey is intentionally
+stopped. `spec.primaries: 0` only expresses the desired state, and `ScaledToZero` is replaced by
+`ScalingFromZero` as soon as a scale-up is observed, so it is never presented as confirmation of the
+new desired state.
+
+Every condition written by the Operator carries `observedGeneration`: the `metadata.generation` the
+Operator had observed when writing it. It tells which spec a condition refers to, not that this spec
+has been applied; completion is expressed by `Ready=True`.
+
+All conditions are also exported as the `redkey_status_condition` metric, see
+[Status condition metric](observability.md#status-condition-metric).
 
 ## Redkey Cluster creation Status transitions
 

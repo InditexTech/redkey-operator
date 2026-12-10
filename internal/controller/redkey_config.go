@@ -22,10 +22,15 @@ import (
 	redisv1 "github.com/inditextech/redkey-operator/api/v1beta1"
 )
 
-// listConfigs returns all RedkeyConfigs for the cluster, sorted by sequence (ascending).
+// listConfigs returns all RedkeyConfigs for the cluster from the cache, sorted by sequence (ascending).
 func (r *RedkeyReconciler) listConfigs(ctx context.Context, cluster *redisv1.Redkey) ([]redisv1.RedkeyConfig, error) {
+	return listConfigsFrom(ctx, r.Client, cluster)
+}
+
+// listConfigsFrom returns all RedkeyConfigs for the cluster read through reader, sorted by sequence (ascending).
+func listConfigsFrom(ctx context.Context, reader client.Reader, cluster *redisv1.Redkey) ([]redisv1.RedkeyConfig, error) {
 	var configList redisv1.RedkeyConfigList
-	if err := r.List(ctx, &configList,
+	if err := reader.List(ctx, &configList,
 		client.InNamespace(cluster.Namespace),
 		client.MatchingLabels{ClusterLabel: cluster.Name},
 	); err != nil {
@@ -168,7 +173,7 @@ func (r *RedkeyReconciler) aggregateStatus(ctx context.Context, cluster *redisv1
 		latest.Status.Status = activeConfig.Status.Status
 		latest.Status.Substatus = activeConfig.Status.Substatus
 		latest.Status.Nodes = emptyNodesIfNil(activeConfig.Status.Nodes)
-		latest.Status.Conditions = aggregateConditions(latest.Status.Conditions, activeConfig)
+		latest.Status.Conditions = aggregateConditions(latest.Status.Conditions, activeConfig, observedGeneration)
 		latest.Status.Phase = computePhaseFromConditions(latest.Status.Conditions)
 		latest.Status.LastUpdatedAt = &now
 		latest.Status.ObservedGeneration = observedGeneration
@@ -221,26 +226,55 @@ func selectActiveConfig(configs []redisv1.RedkeyConfig) *redisv1.RedkeyConfig {
 	return &configs[0]
 }
 
-func aggregateConditions(existingConditions []metav1.Condition, highestConfig *redisv1.RedkeyConfig) []metav1.Condition {
+// Lifecycle condition types and the reasons the operator writes on them. The same reason is also
+// used on the health conditions when the operator, not Robin, decides their value.
+const (
+	conditionReady         = "Ready"
+	conditionConfigPending = "ConfigPending"
+	conditionError         = "Error"
+
+	// reasonStatusAggregated: lifecycle mirrored from the active RedkeyConfig.
+	reasonStatusAggregated = "StatusAggregated"
+	// reasonScaledToZero: scale to zero completed; no Redis or Robin objects remain.
+	reasonScaledToZero = "ScaledToZero"
+	// reasonScalingFromZero: a scale-up from zero was observed but not yet aggregated from a config.
+	reasonScalingFromZero = "ScalingFromZero"
+	// reasonReconciling: health is unknown because no settled health report is available.
+	reasonReconciling = "Reconciling"
+)
+
+const scaledToZeroHealthMessage = "Data-plane health checks are not applicable while the Redkey is scaled to zero"
+
+func setCondition(conditions *[]metav1.Condition, condType string, status metav1.ConditionStatus, reason string, generation int64) {
+	meta.SetStatusCondition(conditions, metav1.Condition{
+		Type:               condType,
+		Status:             status,
+		Reason:             reason,
+		ObservedGeneration: generation,
+	})
+}
+
+// setHealthConditionsUnknown marks every health condition as Unknown with the given reason.
+func setHealthConditionsUnknown(conditions *[]metav1.Condition, reason, message string, generation int64) {
+	for _, condType := range healthConditionTypes {
+		meta.SetStatusCondition(conditions, metav1.Condition{
+			Type:               condType,
+			Status:             metav1.ConditionUnknown,
+			Reason:             reason,
+			Message:            message,
+			ObservedGeneration: generation,
+		})
+	}
+}
+
+func aggregateConditions(existingConditions []metav1.Condition, highestConfig *redisv1.RedkeyConfig, generation int64) []metav1.Condition {
 	conditions := append([]metav1.Condition(nil), existingConditions...)
 
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:   "Ready",
-		Status: conditionStatus(isConfigReady(highestConfig)),
-		Reason: "StatusAggregated",
-	})
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:   "ConfigPending",
-		Status: conditionStatus(!isTerminalConfigPhase(highestConfig.Status.ConfigPhase)),
-		Reason: "StatusAggregated",
-	})
-	meta.SetStatusCondition(&conditions, metav1.Condition{
-		Type:   "Error",
-		Status: conditionStatus(hasConfigError(highestConfig)),
-		Reason: "StatusAggregated",
-	})
+	setCondition(&conditions, conditionReady, conditionStatus(isConfigReady(highestConfig)), reasonStatusAggregated, generation)
+	setCondition(&conditions, conditionConfigPending, conditionStatus(!isTerminalConfigPhase(highestConfig.Status.ConfigPhase)), reasonStatusAggregated, generation)
+	setCondition(&conditions, conditionError, conditionStatus(hasConfigError(highestConfig)), reasonStatusAggregated, generation)
 
-	aggregateHealthConditions(&conditions, highestConfig)
+	aggregateHealthConditions(&conditions, highestConfig, generation)
 
 	return conditions
 }
@@ -261,7 +295,7 @@ var healthConditionTypes = []string{
 // cluster. Robin only refreshes them while the cluster is applied and Ready, so while an operation
 // is in progress (or no report exists yet) the last values are stale — in that case they are
 // reported as Unknown/Reconciling instead of a potentially misleading True/False.
-func aggregateHealthConditions(conditions *[]metav1.Condition, activeConfig *redisv1.RedkeyConfig) {
+func aggregateHealthConditions(conditions *[]metav1.Condition, activeConfig *redisv1.RedkeyConfig, generation int64) {
 	settled := isTerminalConfigPhase(activeConfig.Status.ConfigPhase) &&
 		activeConfig.Status.Status == redisv1.ClusterStatusReady
 
@@ -269,29 +303,31 @@ func aggregateHealthConditions(conditions *[]metav1.Condition, activeConfig *red
 		if settled {
 			if src := meta.FindStatusCondition(activeConfig.Status.Conditions, condType); src != nil {
 				meta.SetStatusCondition(conditions, metav1.Condition{
-					Type:    condType,
-					Status:  src.Status,
-					Reason:  src.Reason,
-					Message: src.Message,
+					Type:               condType,
+					Status:             src.Status,
+					Reason:             src.Reason,
+					Message:            src.Message,
+					ObservedGeneration: generation,
 				})
 				continue
 			}
 		}
 		meta.SetStatusCondition(conditions, metav1.Condition{
-			Type:   condType,
-			Status: metav1.ConditionUnknown,
-			Reason: "Reconciling",
+			Type:               condType,
+			Status:             metav1.ConditionUnknown,
+			Reason:             reasonReconciling,
+			ObservedGeneration: generation,
 		})
 	}
 }
 
 func computePhaseFromConditions(conditions []metav1.Condition) string {
-	errorCond := meta.FindStatusCondition(conditions, "Error")
+	errorCond := meta.FindStatusCondition(conditions, conditionError)
 	if errorCond != nil && errorCond.Status == metav1.ConditionTrue {
 		return redisv1.PhaseError
 	}
 
-	readyCond := meta.FindStatusCondition(conditions, "Ready")
+	readyCond := meta.FindStatusCondition(conditions, conditionReady)
 	if readyCond != nil && readyCond.Status == metav1.ConditionTrue {
 		return redisv1.PhaseReady
 	}

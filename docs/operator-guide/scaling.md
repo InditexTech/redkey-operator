@@ -343,20 +343,43 @@ status:
     - type: Error
       status: "False"
       reason: ScaledToZero
+    - type: Healthy
+      status: Unknown
+      reason: ScaledToZero
+      message: Data-plane health checks are not applicable while the Redkey is scaled to zero
+    # MembershipHealthy, SlotsCovered, SlotsBalanced, ReplicasBalanced and ClusterCheckPassing:
+    # same as Healthy
 ```
+
+Every condition also carries `observedGeneration` and `lastTransitionTime`, omitted above.
+
+`Ready=True` with reason `ScaledToZero` is what identifies a completed scale to zero. While the
+shutdown is still pending, in progress or failing, the conditions keep reason `StatusAggregated` and
+Robin keeps running. The health conditions are `Unknown` because there is no data plane to check:
+any previous observation, positive or negative, is discarded, so a stopped cluster does not keep
+firing (or clearing) health alerts. The same conditions are exported by the operator as the
+`redkey_status_condition` metric (see [Status condition metric](../observability.md#status-condition-metric)).
+
+When the cluster is scaled back up, the operator replaces these conditions as soon as it observes the
+new spec (`Ready=False`, `ConfigPending=True` and `Error=False` with reason `ScalingFromZero`, health
+`Unknown/Reconciling`), and normal reconciliation takes over once the new config exists.
 
 ### How it works internally
 
 1. The operator detects `spec.primaries == 0`.
 2. **If no configs exist** (creation with 0, or already cleaned up): set status to Ready
-   with 0 replicas. No objects are created.
+   with 0 replicas and the `ScaledToZero` conditions. No objects are created. Unless the status
+   already reflects a completed scale to zero for the current generation, the absence of configs is
+   confirmed with a read from the API server rather than the operator cache.
 3. **If the latest config has primaries > 0**: create a new config with `primaries: 0` so
    Robin can process the teardown. Keep Robin alive during this phase.
 4. **Robin receives the config**: transitions status to `ScalingToZero`, deletes its
    managed objects (STS, Service, ConfigMap, PDB, optionally PVCs), marks the config as
    Applied.
-5. **Operator sees config Applied**: deletes Robin Deployment, RBAC, and all configs. Sets
-   final status.
+5. **Operator sees config Applied** (without error): deletes Robin Deployment, RBAC, and all configs.
+   Sets the final status with the `ScaledToZero` conditions.
+6. **Scale-up from zero**: the operator replaces the `ScaledToZero` conditions with
+   `ScalingFromZero` before recreating RBAC, Robin and the new config.
 
 ## Related documentation
 
