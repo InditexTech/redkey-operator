@@ -5,10 +5,12 @@
 package controller
 
 import (
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -20,13 +22,15 @@ import (
 // the controller-runtime metrics), so they work in any environment where the operator's
 // ServiceMonitor is discovered — no changes to a central kube-state-metrics are required.
 //
-// Scope is deliberately narrow: only the lifecycle state the operator owns (Redkey phase and
-// the active RedkeyConfig phase). Data-plane health (cluster healthy, slots, balance, ...) is
-// owned and published by Robin (redkey_cluster_*) and is intentionally NOT mirrored here.
+// Scope is deliberately narrow: only state recorded on the Redkey and RedkeyConfig resources (Redkey
+// phase, the active RedkeyConfig phase and the Redkey status conditions). The health conditions are
+// exported as recorded in the Redkey status; the operator never probes Redis itself. Live
+// data-plane health (cluster healthy, slots, balance, ...) is owned and published by Robin
+// (redkey_cluster_*) and is intentionally NOT collected here.
 //
-// Both metrics follow the "state set" convention: for every managed object a series is emitted
-// for each possible value, carrying 1 on the active value and 0 on the rest. This makes fleet
-// queries simple, e.g. count(redkey_phase{phase="Ready"}) for the fleet size, or
+// The phase and condition metrics follow the "state set" convention: for every managed object a
+// series is emitted for each possible value, carrying 1 on the active value and 0 on the rest. This
+// makes fleet queries simple, e.g. count(redkey_phase{phase="Ready"}) for the fleet size, or
 // sum by (phase) (redkey_phase) for the phase distribution.
 var (
 	redkeyPhase = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -99,6 +103,9 @@ var (
 		Help:    "Time from the active RedkeyConfig creation until the cluster reaches Ready.",
 		Buckets: []float64{5, 10, 20, 30, 60, 120, 300, 600, 900, 1800},
 	})
+
+	// redkeyStatusConditions exports every condition present on each Redkey's status.
+	redkeyStatusConditions = newConditionCollector()
 )
 
 // redkeyPhaseValues and redkeyConfigPhaseValues enumerate every possible value so the state-set
@@ -121,6 +128,7 @@ func init() {
 	crmetrics.Registry.MustRegister(
 		redkeyPhase, redkeyConfigPhase, redkeyOperationDuration, redkeyOperationTotal, redkeyOperationInProgress,
 		redkeyReconcileStageErrors, redkeyConfigCreations, redkeyCleanupDeletedConfigs, redkeyRobinDeploymentChanges, redkeyTimeToReady,
+		redkeyStatusConditions,
 	)
 }
 
@@ -131,6 +139,7 @@ func recordRedkeyMetrics(cluster *redisv1.Redkey, activeConfig *redisv1.RedkeyCo
 	ns, name := cluster.Namespace, cluster.Name
 
 	operationTracker.observe(types.NamespacedName{Namespace: ns, Name: name}, cluster.Status.Status, cluster.Status.Phase)
+	redkeyStatusConditions.set(types.NamespacedName{Namespace: ns, Name: name}, cluster.Status.Conditions)
 
 	// Live "operation in progress" gauge: one series per Redkey while a non-terminal operation is
 	// running; removed as soon as it settles.
@@ -174,8 +183,99 @@ func deleteRedkeyMetrics(key types.NamespacedName) {
 	redkeyPhase.DeletePartialMatch(crLabels)
 	redkeyConfigPhase.DeletePartialMatch(crLabels)
 	redkeyOperationInProgress.DeletePartialMatch(crLabels)
+	redkeyStatusConditions.forget(key)
 	operationTracker.forget(key)
 	readinessTracker.forget(key)
+}
+
+// conditionStatusValues are the label values of the redkey_status_condition state set, matching the
+// lower-cased metav1.ConditionStatus values.
+var conditionStatusValues = []string{"true", "false", "unknown"}
+
+// conditionCollector exposes redkey_status_condition: for every condition on a Redkey it emits one
+// series per possible status (1 on the current one, 0 on the others), labelled with the current
+// reason. It keeps an in-memory snapshot per Redkey that is replaced as a whole on every update,
+// so a condition whose status or reason changes, or that disappears, leaves no stale series.
+// Messages, timestamps and generations are deliberately not exported.
+//
+// State is in-memory: after an operator restart the series are rebuilt as each Redkey is
+// reconciled.
+type conditionCollector struct {
+	desc *prometheus.Desc
+
+	mu       sync.RWMutex
+	byRedkey map[types.NamespacedName][]conditionSample
+}
+
+type conditionSample struct {
+	condition string
+	status    string
+	reason    string
+}
+
+func newConditionCollector() *conditionCollector {
+	return &conditionCollector{
+		desc: prometheus.NewDesc(
+			"redkey_status_condition",
+			"Status conditions of each managed Redkey (one series per status; 1 on the current status, labelled with the current reason).",
+			[]string{"namespace", "name", "condition", "status", "reason"}, nil,
+		),
+		byRedkey: make(map[types.NamespacedName][]conditionSample),
+	}
+}
+
+func (c *conditionCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.desc
+}
+
+func (c *conditionCollector) Collect(ch chan<- prometheus.Metric) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	for key, samples := range c.byRedkey {
+		for _, s := range samples {
+			for _, status := range conditionStatusValues {
+				value := 0.0
+				if status == s.status {
+					value = 1.0
+				}
+				ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, value,
+					key.Namespace, key.Name, s.condition, status, s.reason)
+			}
+		}
+	}
+}
+
+// set replaces the exported conditions of a Redkey. Only the first occurrence of each condition
+// type is kept (as meta.FindStatusCondition does): duplicated series would fail the whole scrape.
+func (c *conditionCollector) set(key types.NamespacedName, conditions []metav1.Condition) {
+	samples := make([]conditionSample, 0, len(conditions))
+	seen := make(map[string]bool, len(conditions))
+	for _, cond := range conditions {
+		if cond.Type == "" || seen[cond.Type] {
+			continue
+		}
+		seen[cond.Type] = true
+		samples = append(samples, conditionSample{
+			condition: cond.Type,
+			status:    strings.ToLower(string(cond.Status)),
+			reason:    cond.Reason,
+		})
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(samples) == 0 {
+		delete(c.byRedkey, key)
+		return
+	}
+	c.byRedkey[key] = samples
+}
+
+func (c *conditionCollector) forget(key types.NamespacedName) {
+	c.mu.Lock()
+	delete(c.byRedkey, key)
+	c.mu.Unlock()
 }
 
 // operationTracker measures operation durations by watching the transitions of each Redkey's

@@ -29,6 +29,11 @@ one condition per check (`MembershipHealthy`, `SlotsCovered`, `SlotsBalanced`, `
 stays in the `Ready` status (surfaced as `Substatus = Remediating`) and `Phase`/`Status` are **not**
 downgraded — see [Phase, Status and Substatus](redkey-cluster-status.md#phase-status-and-substatus).
 
+Once a cluster is scaled to zero there is nothing to check: the operator sets every health condition
+to `Unknown` with reason `ScaledToZero`. The operator also exports these conditions, as recorded in
+the `Redkey` status, through the `redkey_status_condition` metric; it does not run any health check
+itself (see [Status condition metric](observability.md#status-condition-metric)).
+
 ## Remediation Pipeline
 
 When the cluster is not healthy, Robin executes remediation steps in order, stopping at the first failure:

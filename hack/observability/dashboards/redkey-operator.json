@@ -522,7 +522,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Total number of Redkey custom resources managed across all namespaces (from kube-state-metrics).",
+      "description": "Total number of managed Redkeys across all namespaces (operator metric redkey_phase), including Redkeys scaled to zero.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -544,7 +544,7 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 7
       },
@@ -586,7 +586,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Redkeys currently in the Ready phase.",
+      "description": "Redkeys in the Ready phase: the desired configuration has been applied (lifecycle readiness). Redkeys scaled to zero are Ready too. It does not imply data-plane health; see Unhealthy and Condition Status by Type.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -608,8 +608,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 6,
+        "w": 4,
+        "x": 4,
         "y": 7
       },
       "id": 62,
@@ -676,8 +676,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 12,
+        "w": 4,
+        "x": 8,
         "y": 7
       },
       "id": 63,
@@ -744,8 +744,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 12,
         "y": 7
       },
       "id": 64,
@@ -786,7 +786,139 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Number of managed Redkeys in each phase over time (kube-state-metrics: redkey_phase).",
+      "description": "Redkeys whose scale to zero has completed: current Ready condition with reason ScaledToZero (redkey_status_condition). Redkeys with spec.primaries=0 whose shutdown is still pending, in progress or failed are not counted. Shows No data (not 0) when redkey_status_condition is not being scraped, e.g. before the operator exposing it is rolled out or while scraping fails, or when no Redkey exists.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 16,
+        "y": 7
+      },
+      "id": 76,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count(max by (namespace, name) (redkey_status_condition{condition=\"Ready\", status=\"true\", reason=\"ScaledToZero\"} == 1)) or (count(max by (namespace, name) (redkey_status_condition{condition=\"Ready\"})) * 0)",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Scaled to Zero",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Redkeys whose Healthy condition is currently False (redkey_status_condition, active series only). Health is Unknown, and therefore not counted, while an operation is in progress (reason Reconciling) or while the Redkey is scaled to zero (reason ScaledToZero). Shows No data (not 0) when redkey_status_condition is not being scraped, e.g. before the operator exposing it is rolled out or while scraping fails, or when no Redkey exists.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 20,
+        "y": 7
+      },
+      "id": 77,
+      "options": {
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count(max by (namespace, name) (redkey_status_condition{condition=\"Healthy\", status=\"false\"} == 1)) or (count(max by (namespace, name) (redkey_status_condition{condition=\"Healthy\"})) * 0)",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Unhealthy",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Number of managed Redkeys in each phase over time (operator metric redkey_phase).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -879,7 +1011,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Number of active RedkeyConfigs in each lifecycle phase over time (kube-state-metrics: redkey_config_phase).",
+      "description": "Number of active RedkeyConfigs in each lifecycle phase over time (operator metric redkey_config_phase). Redkeys scaled to zero have no RedkeyConfig and are not counted here.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -968,12 +1100,267 @@
       "type": "timeseries"
     },
     {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Number of Redkeys whose condition currently has each status (redkey_status_condition). Ready, ConfigPending and Error describe the configuration lifecycle. Healthy and the other health conditions describe data-plane health as last recorded by Robin in the Redkey status; they are Unknown while an operation is in progress (reason Reconciling) or while the Redkey is scaled to zero (reason ScaledToZero).",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 20
+      },
+      "id": 78,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (condition, status) (max by (namespace, name, condition, status) (redkey_status_condition == 1))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Condition Status by Type",
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "status",
+            "emptyValue": "zero",
+            "rowField": "condition",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "indexByName": {
+              "condition\\status": 0,
+              "true": 1,
+              "false": 2,
+              "unknown": 3
+            },
+            "renameByName": {
+              "condition\\status": "Condition",
+              "true": "True",
+              "false": "False",
+              "unknown": "Unknown"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Redkeys whose scale to zero has completed (current Ready condition with reason ScaledToZero). They have no Redis pods, Robin or RedkeyConfig, so they do not appear in Robin metrics or in the config phase distribution.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 20
+      },
+      "id": 79,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": false,
+            "displayName": "Namespace"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (namespace, name) (redkey_status_condition{condition=\"Ready\", status=\"true\", reason=\"ScaledToZero\"} == 1)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Scaled-to-Zero Redkeys",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true
+            },
+            "indexByName": {
+              "namespace": 0,
+              "name": 1
+            },
+            "renameByName": {
+              "namespace": "Namespace",
+              "name": "Name"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Current status and reason of every condition on every managed Redkey (redkey_status_condition, active series only). The meaning of False depends on the condition: Error=False and ConfigPending=False are expected, Healthy=False is not.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true,
+            "inspect": false
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "id": 80,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": false,
+            "displayName": "Namespace"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (namespace, name, condition, status, reason) (redkey_status_condition == 1)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Redkey Conditions",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true
+            },
+            "indexByName": {
+              "namespace": 0,
+              "name": 1,
+              "condition": 2,
+              "status": 3,
+              "reason": 4
+            },
+            "renameByName": {
+              "namespace": "Namespace",
+              "name": "Name",
+              "condition": "Condition",
+              "status": "Status",
+              "reason": "Reason"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 20
+        "y": 38
       },
       "id": 69,
       "title": "Control-Plane Operations",
@@ -1040,7 +1427,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 21
+        "y": 39
       },
       "id": 67,
       "options": {
@@ -1157,7 +1544,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 21
+        "y": 39
       },
       "id": 68,
       "options": {
@@ -1250,7 +1637,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 29
+        "y": 47
       },
       "id": 70,
       "options": {
@@ -1343,7 +1730,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 29
+        "y": 47
       },
       "id": 71,
       "options": {
@@ -1437,7 +1824,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 37
+        "y": 55
       },
       "id": 72,
       "options": {
@@ -1531,7 +1918,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 37
+        "y": 55
       },
       "id": 73,
       "options": {
@@ -1625,7 +2012,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 45
+        "y": 63
       },
       "id": 74,
       "options": {
@@ -1719,7 +2106,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 45
+        "y": 63
       },
       "id": 75,
       "options": {
@@ -1781,7 +2168,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 53
+        "y": 71
       },
       "id": 101,
       "title": "Reconciliation Performance",
@@ -1847,7 +2234,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 54
+        "y": 72
       },
       "id": 41,
       "options": {
@@ -1939,7 +2326,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 54
+        "y": 72
       },
       "id": 6,
       "options": {
@@ -2031,7 +2418,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 54
+        "y": 72
       },
       "id": 7,
       "options": {
@@ -2147,7 +2534,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 62
+        "y": 80
       },
       "id": 8,
       "options": {
@@ -2251,7 +2638,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 62
+        "y": 80
       },
       "id": 42,
       "options": {
@@ -2343,7 +2730,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 62
+        "y": 80
       },
       "id": 43,
       "options": {
@@ -2381,7 +2768,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 70
+        "y": 88
       },
       "id": 102,
       "title": "Work Queue",
@@ -2447,7 +2834,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 71
+        "y": 89
       },
       "id": 9,
       "options": {
@@ -2539,7 +2926,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 71
+        "y": 89
       },
       "id": 10,
       "options": {
@@ -2631,7 +3018,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 71
+        "y": 89
       },
       "id": 11,
       "options": {
@@ -2735,7 +3122,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 79
+        "y": 97
       },
       "id": 12,
       "options": {
@@ -2827,7 +3214,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 79
+        "y": 97
       },
       "id": 13,
       "options": {
@@ -2919,7 +3306,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 79
+        "y": 97
       },
       "id": 14,
       "options": {
@@ -2957,7 +3344,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 87
+        "y": 105
       },
       "id": 103,
       "title": "Kubernetes API Client",
@@ -3023,7 +3410,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 88
+        "y": 106
       },
       "id": 15,
       "options": {
@@ -3115,7 +3502,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 88
+        "y": 106
       },
       "id": 44,
       "options": {
@@ -3219,7 +3606,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 88
+        "y": 106
       },
       "id": 45,
       "options": {
@@ -3257,7 +3644,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 96
+        "y": 114
       },
       "id": 105,
       "title": "Process & Go Runtime",
@@ -3323,7 +3710,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 97
+        "y": 115
       },
       "id": 22,
       "options": {
@@ -3427,7 +3814,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 97
+        "y": 115
       },
       "id": 23,
       "options": {
@@ -3543,7 +3930,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 97
+        "y": 115
       },
       "id": 24,
       "options": {
@@ -3635,7 +4022,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 105
+        "y": 123
       },
       "id": 25,
       "options": {
@@ -3727,7 +4114,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 105
+        "y": 123
       },
       "id": 26,
       "options": {
@@ -3843,7 +4230,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 105
+        "y": 123
       },
       "id": 27,
       "options": {
@@ -3947,7 +4334,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 113
+        "y": 131
       },
       "id": 46,
       "options": {
@@ -4039,7 +4426,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 113
+        "y": 131
       },
       "id": 47,
       "options": {
@@ -4131,7 +4518,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 113
+        "y": 131
       },
       "id": 48,
       "options": {
@@ -4235,7 +4622,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 121
+        "y": 139
       },
       "id": 51,
       "options": {
@@ -4327,7 +4714,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 121
+        "y": 139
       },
       "id": 52,
       "options": {
@@ -4377,7 +4764,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 129
+        "y": 147
       },
       "id": 106,
       "title": "Kubernetes Container (cAdvisor + kube-state-metrics)",
@@ -4443,7 +4830,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 130
+        "y": 148
       },
       "id": 28,
       "options": {
@@ -4567,7 +4954,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 130
+        "y": 148
       },
       "id": 29,
       "options": {
@@ -4659,7 +5046,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 130
+        "y": 148
       },
       "id": 30,
       "options": {
@@ -4783,7 +5170,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 138
+        "y": 156
       },
       "id": 31,
       "options": {
@@ -4875,7 +5262,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 138
+        "y": 156
       },
       "id": 32,
       "options": {
@@ -4967,7 +5354,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 138
+        "y": 156
       },
       "id": 33,
       "options": {
@@ -5071,7 +5458,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 146
+        "y": 164
       },
       "id": 53,
       "options": {
@@ -5163,7 +5550,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 146
+        "y": 164
       },
       "id": 54,
       "options": {
