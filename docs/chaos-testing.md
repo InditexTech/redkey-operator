@@ -204,7 +204,10 @@ catch.
 
 **Calibration.** The limits come from five runs of the whole `replicated` group on Kind (one node,
 four specs in parallel: 211 windows, 10 of them whole soaks) and five of the node drains. No window
-used more than 70 % of any limit. The worst values seen were:
+used more than 70 % of any limit. They were measured on a development machine with 12 CPUs and 30 GB
+of memory, which is more than a GitHub runner has (4 vCPUs and 16 GB), so the limits have not been
+validated on one: before enforcing them in a workflow, run it in `warn` mode a few times on the runner
+and compare the `LIMITS` lines with the values below. The worst values seen were:
 
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
