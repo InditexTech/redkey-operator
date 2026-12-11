@@ -433,6 +433,8 @@ Robin repeats **SyncingReplicas**, **FailingOver** and **RollingUpdate** for eac
 
 Current partition can be shown using `kubectl get rkc -o wide`.
 
+![Redkey Cluster Upgrading Rolling N+1](./images/redkey-cluster-substatus-upgrading-slow.png)
+
 This is an example of the Status and SubStatus changes when upgrading the sample Redkey Cluster:
 
 ```

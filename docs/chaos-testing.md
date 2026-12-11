@@ -265,6 +265,15 @@ make test-chaos LABEL=soak CHAOS_SOAK_DURATION=1h
 make test-chaos-drain
 ```
 
+The multi-node Kind cluster (one control plane and seven workers) needs the host's
+`fs.inotify.max_user_instances` to be at least 512; the usual Linux default is 128. With less, the
+kubelets of the workers fail to start (`inotify_init: too many open files` in their logs) and the
+cluster creation fails while the workers join. Raise it with
+`sudo sysctl -w fs.inotify.max_user_instances=512`, which is lost on reboot; to keep it, put it in a
+file under `/etc/sysctl.d/`. When loading images into the eight nodes, `kind load docker-image` has
+failed on one node with `device or resource busy`; loading the image again, or one node at a time
+(`--nodes <node>`), works.
+
 Prepare or tear down the Kind clusters explicitly:
 
 ```shell
