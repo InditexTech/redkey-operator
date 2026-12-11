@@ -147,7 +147,7 @@ var _ = Describe("Chaos with replicas: node drains (3 primaries, 1 replica, PodD
 				ready.Round(time.Second), restored.Round(time.Second), (restored - ready).Round(time.Second))
 
 			fx.waitRecovered("the drain of the node of a primary")
-			fx.logProbe("drain of the node of a primary", start, time.Now())
+			fx.checkProbe("drain of the node of a primary", start, time.Now(), framework.LimitsPrimaryFault, 1)
 			fx.finish()
 		})
 
@@ -195,7 +195,7 @@ var _ = Describe("Chaos with replicas: node drains (3 primaries, 1 replica, PodD
 				time.Since(start).Round(time.Second), time.Since(secondStart).Round(time.Second))
 
 			fx.waitRecovered("two consecutive node drains")
-			fx.logProbe("two consecutive node drains", start, time.Now())
+			fx.checkProbe("two consecutive node drains", start, time.Now(), framework.LimitsPrimaryFault, 2)
 			fx.finish()
 		})
 	})

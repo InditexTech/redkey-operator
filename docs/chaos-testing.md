@@ -154,12 +154,14 @@ the cluster Service like a cluster-aware client. After each fault the spec requi
   range per shard when the number of primaries does not change;
 - every control key served by the primaries **and** held by every replica;
 - a client write and read through the Service;
+- the client limits: what the probe saw while the fault was dealt with stays within the limits of the
+  kind of fault (see [Client limits](#client-limits));
 - that the fault was really injected: the pod has a new UID before the spec moves on.
 
 The writes acknowledged during a fault are *not* required to survive an abrupt loss of a primary:
-Redis replicates asynchronously, so that window exists in any Redis cluster. The specs log what the
-probe saw during each fault (`PROBE ...` lines: acknowledged and failed writes and the longest time
-without an acknowledged write) instead of asserting a bound.
+Redis replicates asynchronously, so that window exists in any Redis cluster. What the client may see
+is bounded instead by the client limits: the specs log what the probe saw (`PROBE ...` and
+`LIMITS ...` lines) and fail when it exceeds them.
 
 | Label | Scenario |
 | ----- | -------- |
@@ -177,6 +179,51 @@ To hold an ASM migration in progress the `scale-down` and `scale-up` specs use
 `DEBUG ASM-FAILPOINT migrate-main-channel handoff-prep` (the clusters enable
 `enable-debug-command`) and release it afterwards. A `redis-cli` that dies mid-task leaves the task
 running inside Redis; the new Robin retries and finishes the drain once the stall is released.
+
+#### Client limits
+
+The probe pod writes a key about every 50 ms through the Service, like a cluster-aware client: it
+starts from a node that reports `cluster_state:ok` and picks another one after an error. After each
+fault or operation, the spec compares what the probe saw between the start of the fault and the
+recovery with the limits of that kind of window:
+
+| Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
+| ------ | ------------------------------------------ | ------------------ | --------------- |
+| A replica, Robin or the operator deleted, or an operation in which no primary is lost (a scale-down, a change of replicas, an upgrade) | 0.5 node timeouts | 2, plus 2 per fault | 2 |
+| A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source | 3 node timeouts | 2, plus 8 per fault | 6 |
+| A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
+| An operation of the soak with faults injected while it runs | 3 node timeouts | 8, plus 8 per fault | 6 |
+| A whole soak | 3 node timeouts | 1.5 % of the writes | 6 |
+
+The node timeout is the `cluster-node-timeout` of the cluster, read from a Redis node (5 s with
+Robin's default), so the limits keep their meaning if it changes. A fault is each Redis pod deleted
+in the window. The probe's writes block for up to 5 s when a node does not answer, so the longest
+time without an acknowledged write tends to come in steps of about 5 s: one step is a lost primary
+being failed over, two are the worst case seen, and a third one is what the limits are there to
+catch.
+
+**Calibration.** The limits come from five runs of the whole `replicated` group on Kind (one node,
+four specs in parallel: 211 windows, 10 of them whole soaks) and five of the node drains. No window
+used more than 70 % of any limit. They were measured on a development machine with 12 CPUs and 30 GB
+of memory, which is more than a GitHub runner has (4 vCPUs and 16 GB), so the limits have not been
+validated on one: before enforcing them in a workflow, run it in `warn` mode a few times on the runner
+and compare the `LIMITS` lines with the values below. The worst values seen were:
+
+| Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
+| ------ | ------------------------------------------ | ------------------ | --------------- |
+| No primary lost | 1.0 s | 2 | 1 |
+| A primary lost | 10.3 s | 7 | 4 |
+| A replica and then the primary of the same shard | 12.4 s | 5 | 3 |
+| An operation of the soak | 10.4 s | 25 | 3 |
+| A whole soak | 10.4 s | 0.69 % | 3 |
+
+When the output reports `LIMITS <window>: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6`, it shows
+how much of each limit that window used.
+
+**Slower runners.** Set `CHAOS_CLIENT_LIMITS_FACTOR` to multiply every limit (for example `2`), and
+`CHAOS_CLIENT_LIMITS` to `warn` to log the excess and let the spec pass (the line `LIMITS WARNING`),
+or to `off` to skip the check. The default is `enforce`. To calibrate the limits of a new kind of
+window, run it in `warn` mode a few times and read the `LIMITS` lines.
 
 #### Soak (`Label: chaos, replicated, soak`)
 
@@ -297,6 +344,8 @@ that image must be available to the nodes.
 | `CHAOS_SOAK_DURATION` | `20m` | How long each soak spec keeps the cluster under load and disruption, as a Go duration (`12m`, `1h`). |
 | `CHAOS_SEED` | *(auto: Ginkgo random seed)* | Fixed RNG seed for reproducibility. The seed used is printed at suite start so a failing run can be replayed. |
 | `CHAOS_K6_VUS` | `10` | Number of k6 virtual users generating load. |
+| `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
+| `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit, for a runner slower than the one they were calibrated on (for example `2`). |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |

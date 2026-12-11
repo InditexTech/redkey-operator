@@ -42,14 +42,14 @@ var _ = Describe("Chaos with replicas: faults on a Ready ephemeral cluster (3 pr
 			ownerUID := fx.podUID(owner.Pod)
 
 			replica := t.ReplicasOf(owner.Myself.ID)[0]
-			fx.deleteAndRecover(replica.Pod, "replica "+replica.Pod)
+			fx.deleteAndRecover(replica.Pod, "replica "+replica.Pod, framework.LimitsReplicaFault)
 			Expect(fx.podUID(owner.Pod)).To(Equal(ownerUID), "deleting a replica must not touch its primary")
 			t = fx.topology()
 			current, found := t.OwnerOf(shard)
 			Expect(found).To(BeTrue(), "no node serves slots [%s]", shard)
 			Expect(current.Pod).To(Equal(owner.Pod), "deleting a replica must not move the shard")
 			successor := t.ReplicasOf(current.Myself.ID)[0].Pod
-			fx.deleteAndRecover(current.Pod, "primary "+current.Pod)
+			fx.deleteAndRecover(current.Pod, "primary "+current.Pod, framework.LimitsPrimaryFault)
 			taken, found := fx.topology().OwnerOf(shard)
 			Expect(found).To(BeTrue(), "no node serves slots [%s]", shard)
 			Expect(taken.Pod).To(Equal(successor), "the replica must take over the shard of the deleted primary")
@@ -86,7 +86,7 @@ var _ = Describe("Chaos with replicas: faults on a Ready ephemeral cluster (3 pr
 			Expect(framework.ScaleRobinUp(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
 			Expect(framework.ScaleOperatorUp(ctx, k8sClientset, fx.ns())).To(Succeed())
 			fx.waitRecovered("a primary lost while Robin was down")
-			fx.logProbe("primary lost while Robin was down", start, time.Now())
+			fx.checkProbe("primary lost while Robin was down", start, time.Now(), framework.LimitsPrimaryFault, 1)
 
 			taken, found := fx.topology().OwnerOf(shard)
 			Expect(found).To(BeTrue(), "no node serves slots [%s]", shard)
@@ -109,7 +109,7 @@ var _ = Describe("Chaos with replicas: faults on a Ready ephemeral cluster (3 pr
 				start := time.Now()
 				fx.awaitReplaced(fx.inject(plan))
 				fx.waitRecovered(plan.desc)
-				fx.logProbe(plan.desc, start, time.Now())
+				fx.checkProbe(plan.desc, start, time.Now(), plan.limits, len(plan.victims))
 			}
 			fx.finish()
 		})
@@ -136,7 +136,7 @@ var _ = Describe("Chaos with replicas: faults on a Ready persistent cluster (3 p
 			// require a promotion: it requires the node to keep its volume and the shard its data.
 			volume, err := framework.PVCUID(ctx, k8sClientset, fx.ns(), owner.Pod)
 			Expect(err).NotTo(HaveOccurred())
-			fx.deleteAndRecover(owner.Pod, "persistent primary "+owner.Pod)
+			fx.deleteAndRecover(owner.Pod, "persistent primary "+owner.Pod, framework.LimitsPrimaryFault)
 			again, err := framework.PVCUID(ctx, k8sClientset, fx.ns(), owner.Pod)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(again).To(Equal(volume), "the recreated primary must keep its PersistentVolumeClaim")
@@ -147,7 +147,7 @@ var _ = Describe("Chaos with replicas: faults on a Ready persistent cluster (3 p
 			replica := t.ReplicasOf(current.Myself.ID)[0]
 			volume, err = framework.PVCUID(ctx, k8sClientset, fx.ns(), replica.Pod)
 			Expect(err).NotTo(HaveOccurred())
-			fx.deleteAndRecover(replica.Pod, "persistent replica "+replica.Pod)
+			fx.deleteAndRecover(replica.Pod, "persistent replica "+replica.Pod, framework.LimitsReplicaFault)
 			again, err = framework.PVCUID(ctx, k8sClientset, fx.ns(), replica.Pod)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(again).To(Equal(volume), "the recreated replica must keep its PersistentVolumeClaim")
@@ -196,7 +196,8 @@ var _ = Describe("Chaos with replicas: overlapping faults on one shard (ephemera
 			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), lost.Pod, lostUID, podReplaceBudget)).To(Succeed())
 			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), owner.Pod, ownerUID, podReplaceBudget)).To(Succeed())
 			fx.waitRecovered("a replica and the primary of the same shard")
-			fx.logProbe("a replica and the primary of the same shard", start, time.Now())
+			fx.checkProbe("a replica and the primary of the same shard", start, time.Now(),
+				framework.LimitsOverlappingFaults, 2)
 
 			taken, found := fx.topology().OwnerOf(shard)
 			Expect(found).To(BeTrue(), "no node serves slots [%s]", shard)

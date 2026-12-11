@@ -138,7 +138,7 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 			fx.waitRecovered("the upgrade with a reserve pod deleted while it synchronized")
 			expectUpgradeNeverWentBack(recorder.Stop(), sequence)
 			fx.expectUpgradeDone()
-			fx.logProbe("upgrade with a reserve pod deleted", start, time.Now())
+			fx.checkProbe("upgrade with a reserve pod deleted", start, time.Now(), framework.LimitsReplicaFault, 1)
 			fx.finish()
 		})
 
@@ -169,7 +169,7 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 			fx.waitRecovered("the upgrade with Robin restarted in the final handover")
 			expectUpgradeNeverWentBack(recorder.Stop(), sequence)
 			fx.expectUpgradeDone()
-			fx.logProbe("upgrade with Robin restarted", start, time.Now())
+			fx.checkProbe("upgrade with Robin restarted", start, time.Now(), framework.LimitsReplicaFault, 1)
 			fx.finish()
 		})
 	})

@@ -61,7 +61,7 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 			scaleDown()
 			fx.waitRecovered("a scale-down from 4 to 3 primaries")
 			expectNoSlotOwnerDown(probe, "a scale-down")
-			fx.logProbe("scale-down", start, time.Now())
+			fx.checkProbe("scale-down", start, time.Now(), framework.LimitsReplicaFault, 0)
 			fx.finish()
 		})
 
@@ -88,7 +88,7 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 
 			fx.waitRecovered("a Robin restart around the failover of a kept shard")
 			expectNoSlotOwnerDown(probe, "a scale-down")
-			fx.logProbe("scale-down with a Robin restart", start, time.Now())
+			fx.checkProbe("scale-down with a Robin restart", start, time.Now(), framework.LimitsReplicaFault, 1)
 			fx.finish()
 		})
 
@@ -117,7 +117,8 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 			fx.stallMigrations(false)
 			fx.waitRecovered("a Robin restart during an atomic slot migration")
 			expectNoSlotOwnerDown(probe, "a scale-down")
-			fx.logProbe("scale-down with a Robin restart during a migration", start, time.Now())
+			fx.checkProbe("scale-down with a Robin restart during a migration", start, time.Now(),
+				framework.LimitsReplicaFault, 1)
 			fx.finish()
 		})
 	})
@@ -193,7 +194,7 @@ var _ = Describe("Chaos with replicas: scale-up 3 to 4 primaries (ephemeral, 1 r
 
 			fx.stallMigrations(false)
 			fx.waitRecovered("a replica deleted during the rebalance of a scale-up")
-			fx.logProbe("scale-up with a replica deleted", start, time.Now())
+			fx.checkProbe("scale-up with a replica deleted", start, time.Now(), framework.LimitsReplicaFault, 1)
 			fx.finish()
 		})
 
@@ -212,7 +213,7 @@ var _ = Describe("Chaos with replicas: scale-up 3 to 4 primaries (ephemeral, 1 r
 			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), source.Pod, uid, podReplaceBudget)).To(Succeed())
 
 			fx.waitRecovered("a migration source deleted during the rebalance of a scale-up")
-			fx.logProbe("scale-up with a migration source deleted", start, time.Now())
+			fx.checkProbe("scale-up with a migration source deleted", start, time.Now(), framework.LimitsPrimaryFault, 1)
 			fx.finish()
 		})
 	})
@@ -260,7 +261,8 @@ var _ = Describe("Chaos with replicas: replicas per primary 1 to 2 to 1 (ephemer
 			Expect(err).NotTo(HaveOccurred())
 			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), pod.Pod, uid, podReplaceBudget)).To(Succeed())
 			fx.waitRecovered("the primary of ordinal 0 deleted while replicas are added")
-			fx.logProbe("replicas added with the primary of ordinal 0 deleted", start, time.Now())
+			fx.checkProbe("replicas added with the primary of ordinal 0 deleted", start, time.Now(),
+				framework.LimitsPrimaryFault, 1)
 			fx.finish()
 		}
 
@@ -297,7 +299,7 @@ var _ = Describe("Chaos with replicas: replicas per primary 1 to 2 to 1 (ephemer
 
 			setReplicas(1)
 			fx.waitRecovered("going back to one replica per primary")
-			fx.logProbe("replicas 1 to 2 to 1", start, time.Now())
+			fx.checkProbe("replicas 1 to 2 to 1", start, time.Now(), framework.LimitsReplicaFault, 1)
 			fx.finish()
 		})
 	})

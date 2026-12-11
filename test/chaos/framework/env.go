@@ -7,6 +7,7 @@ package framework
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -42,6 +43,12 @@ const (
 	// migration that any pod deletion aborts, so the disruptor slows to this cadence to give Robin a
 	// window to finish balancing (and let the spec converge) while still exercising disruption.
 	EnvRebalanceDisruptionInterval = "CHAOS_DISRUPTION_REBALANCE_INTERVAL"
+	// EnvClientLimits sets what a spec does when the client probe saw more than its limits: "enforce"
+	// (the default) fails the spec, "warn" only logs it and "off" skips the check.
+	EnvClientLimits = "CHAOS_CLIENT_LIMITS"
+	// EnvClientLimitsFactor multiplies every client limit (a number greater than 0, e.g. 2), for a
+	// runner that is slower than the one the limits were calibrated on.
+	EnvClientLimitsFactor = "CHAOS_CLIENT_LIMITS_FACTOR"
 )
 
 // Default images and tunables.
@@ -146,4 +153,26 @@ func GetSoakDuration() time.Duration {
 		}
 	}
 	return defaultSoakDuration
+}
+
+// GetClientLimitsMode returns what a spec does when the client probe exceeded its limits.
+func GetClientLimitsMode() ClientLimitsMode {
+	switch ClientLimitsMode(strings.ToLower(os.Getenv(EnvClientLimits))) {
+	case LimitsWarn:
+		return LimitsWarn
+	case LimitsOff:
+		return LimitsOff
+	default:
+		return LimitsEnforce
+	}
+}
+
+// GetClientLimitsFactor returns the factor that multiplies every client limit.
+func GetClientLimitsFactor() float64 {
+	if v := os.Getenv(EnvClientLimitsFactor); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			return f
+		}
+	}
+	return 1
 }
