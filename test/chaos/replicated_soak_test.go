@@ -104,7 +104,7 @@ func soakSpec(prefix string, persistent bool) {
 			stats.faults, stats.upgrades, time.Since(started).Round(time.Second))
 		Expect(stats.faults).To(BeNumerically(">=", minTotalDisruptions),
 			"the soak injected only %d faults; expected continuous disruption", stats.faults)
-		fx.logProbe("the whole soak", started, time.Now())
+		fx.checkProbe("the whole soak", started, time.Now(), framework.LimitsSoak, stats.faults)
 		fx.finish()
 	})
 }
@@ -131,7 +131,7 @@ func (fx *replicatedFixture) soakFaultsRound(rng *rand.Rand, stats *soakStats) {
 		fx.awaitReplaced(fx.inject(plan))
 		stats.faults++
 		fx.waitRecovered(plan.desc)
-		fx.logProbe(plan.desc, start, time.Now())
+		fx.checkProbe(plan.desc, start, time.Now(), plan.limits, len(plan.victims))
 	}
 }
 
@@ -190,7 +190,7 @@ func (fx *replicatedFixture) operateUnderFaults(what string, rng *rand.Rand, sta
 	stats.faults += faults
 	fx.waitRecovered(what)
 	GinkgoWriter.Printf("SOAK %s: %d faults during it, done in %s\n", what, faults, time.Since(start).Round(time.Second))
-	fx.logProbe(what, start, time.Now())
+	fx.checkProbe(what, start, time.Now(), framework.LimitsOperation, faults)
 }
 
 // injectUntil injects a random fault at a steady, jittered cadence until done reports true, at most

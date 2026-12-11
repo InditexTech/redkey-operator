@@ -54,6 +54,8 @@ type replicatedFixture struct {
 	ranges []string
 	k6     string
 	probe  *e2e.WriterPod
+	// nodeTimeout is the cluster-node-timeout of the cluster, which the client limits are relative to.
+	nodeTimeout time.Duration
 }
 
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
@@ -78,6 +80,7 @@ func newReplicatedFixture(prefix string, opts framework.ClusterOptions) *replica
 	Expect(framework.SeedControlKeys(fx.ns(), pod, framework.ControlKeyCount)).To(Succeed())
 	Expect(framework.SeedBallast(ctx, fx.ns(), pod, ballastKeys, ballastSize)).To(Succeed())
 	fx.ranges = fx.topology().SlotRanges()
+	fx.nodeTimeout = framework.NodeTimeout(ctx, fx.ns(), pod)
 	fx.expectControlData()
 	return fx
 }
@@ -163,9 +166,12 @@ func (fx *replicatedFixture) expectClient(label string) {
 		Should(Succeed(), "no client could write and read after %s", label)
 }
 
-// logProbe logs what the client probe saw in [from, to]: how many writes were acknowledged and how
-// many failed, and the longest time without an acknowledged write.
-func (fx *replicatedFixture) logProbe(what string, from, to time.Time) {
+// checkProbe logs what the client probe saw in [from, to], a window with the given number of faults:
+// how many writes were acknowledged and how many failed, the longest time without an acknowledged
+// write and the longest run of failures. It then compares it with the limits and fails the spec when
+// the client saw more (see CHAOS_CLIENT_LIMITS and CHAOS_CLIENT_LIMITS_FACTOR).
+func (fx *replicatedFixture) checkProbe(what string, from, to time.Time, limits framework.ClientLimits, faults int) {
+	GinkgoHelper()
 	if fx.probe == nil {
 		return
 	}
@@ -174,21 +180,40 @@ func (fx *replicatedFixture) logProbe(what string, from, to time.Time) {
 		GinkgoWriter.Printf("PROBE %s: cannot read the probe log: %v\n", what, err)
 		return
 	}
-	acked, failed, gap := res.Window(from, to)
+	w := res.Window(from, to)
 	GinkgoWriter.Printf("PROBE %s: window %s, %d writes acknowledged, %d failed, longest time without an "+
-		"acknowledged write %s\n", what, to.Sub(from).Round(time.Second), acked, failed, gap.Round(100*time.Millisecond))
+		"acknowledged write %s, longest failure streak %d\n", what, to.Sub(from).Round(time.Second), w.Acked,
+		w.Failed, w.Gap.Round(100*time.Millisecond), w.Streak)
+
+	mode := framework.GetClientLimitsMode()
+	if mode == framework.LimitsOff {
+		return
+	}
+	allowance := limits.Allow(faults, fx.nodeTimeout, framework.GetClientLimitsFactor())
+	GinkgoWriter.Printf("LIMITS %s: %s\n", what, allowance.Usage(w))
+	violations := allowance.Violations(w)
+	if len(violations) == 0 {
+		return
+	}
+	msg := fmt.Sprintf("the client probe saw too much during %s (%d faults): %s", what, faults,
+		strings.Join(violations, "; "))
+	if mode == framework.LimitsWarn {
+		GinkgoWriter.Printf("LIMITS WARNING: %s\n", msg)
+		return
+	}
+	Fail(msg)
 }
 
-// deleteAndRecover deletes a pod, waits for its replacement and for the cluster to recover, and logs
-// what the client saw meanwhile. It fails if the pod was not actually replaced.
-func (fx *replicatedFixture) deleteAndRecover(pod, what string) {
+// deleteAndRecover deletes a pod, waits for its replacement and for the cluster to recover, and
+// checks what the client saw meanwhile against limits. It fails if the pod was not actually replaced.
+func (fx *replicatedFixture) deleteAndRecover(pod, what string, limits framework.ClientLimits) {
 	By(fmt.Sprintf("deleting %s (%s)", pod, what))
 	start := time.Now()
 	uid, err := framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), pod)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), pod, uid, podReplaceBudget)).To(Succeed())
 	fx.waitRecovered(what)
-	fx.logProbe(what, start, time.Now())
+	fx.checkProbe(what, start, time.Now(), limits, 1)
 }
 
 // podUID returns the current UID of a pod.
@@ -302,12 +327,13 @@ func expectNoSlotOwnerDown(probe *e2e.FailProbe, operation string) {
 const faultKinds = 6
 
 // faultPlan is a fault on a cluster with replicas: the Redis pods to delete and whether Robin or the
-// operator are deleted with them.
+// operator are deleted with them, and the limits of what a client may see meanwhile.
 type faultPlan struct {
 	desc     string
 	victims  []string
 	robin    bool
 	operator bool
+	limits   framework.ClientLimits
 }
 
 // linkedReplica returns a replica of the shard that is linked to its primary, preferring it over one
@@ -341,17 +367,21 @@ func planFault(rng *rand.Rand, t *e2e.Topology, kind int) faultPlan {
 	}
 	switch kind {
 	case 0:
-		return faultPlan{desc: "a replica", victims: []string{replica}}
+		return faultPlan{desc: "a replica", victims: []string{replica}, limits: framework.LimitsReplicaFault}
 	case 1:
-		return faultPlan{desc: "a primary", victims: []string{a.Pod}}
+		return faultPlan{desc: "a primary", victims: []string{a.Pod}, limits: framework.LimitsPrimaryFault}
 	case 2:
-		return faultPlan{desc: "Robin and a replica", victims: []string{replica}, robin: true}
+		return faultPlan{desc: "Robin and a replica", victims: []string{replica}, robin: true,
+			limits: framework.LimitsReplicaFault}
 	case 3:
-		return faultPlan{desc: "Robin and a primary", victims: []string{a.Pod}, robin: true}
+		return faultPlan{desc: "Robin and a primary", victims: []string{a.Pod}, robin: true,
+			limits: framework.LimitsPrimaryFault}
 	case 4:
-		return faultPlan{desc: "the operator and a primary", victims: []string{a.Pod}, operator: true}
+		return faultPlan{desc: "the operator and a primary", victims: []string{a.Pod}, operator: true,
+			limits: framework.LimitsPrimaryFault}
 	default:
-		return faultPlan{desc: "a replica and the primary of another shard", victims: []string{replica, other.Pod}}
+		return faultPlan{desc: "a replica and the primary of another shard", victims: []string{replica, other.Pod},
+			limits: framework.LimitsPrimaryFault}
 	}
 }
 

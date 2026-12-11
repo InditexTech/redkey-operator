@@ -81,25 +81,39 @@ type WriterResult struct {
 	Events             []WriterEvent // every SET with a timestamp, in log order
 }
 
+// WriterWindow summarizes what a writer saw in a window of time.
+type WriterWindow struct {
+	Acked  int           // SETs that replied OK
+	Failed int           // SETs that did not
+	Streak int           // longest run of consecutive failed SETs
+	Gap    time.Duration // longest time without an acknowledged SET
+}
+
 // Window summarizes the SETs that returned in [from, to]: how many were acknowledged and how many
-// failed, and the longest time without an acknowledged SET (the gap before the first and after the
-// last acknowledgement of the window counts too, so an outage that spans the whole window shows up).
-func (r WriterResult) Window(from, to time.Time) (acked, failed int, longestGap time.Duration) {
+// failed, the longest run of consecutive failures, and the longest time without an acknowledged SET
+// (the gap before the first and after the last acknowledgement of the window counts too, so an
+// outage that spans the whole window shows up).
+func (r WriterResult) Window(from, to time.Time) WriterWindow {
+	var w WriterWindow
 	last := from
+	streak := 0
 	for _, e := range r.Events {
 		if e.Time.Before(from) || e.Time.After(to) {
 			continue
 		}
 		if !e.OK {
-			failed++
+			w.Failed++
+			streak++
+			w.Streak = max(w.Streak, streak)
 			continue
 		}
-		acked++
-		longestGap = max(longestGap, e.Time.Sub(last))
+		streak = 0
+		w.Acked++
+		w.Gap = max(w.Gap, e.Time.Sub(last))
 		last = e.Time
 	}
-	longestGap = max(longestGap, to.Sub(last))
-	return acked, failed, longestGap
+	w.Gap = max(w.Gap, to.Sub(last))
+	return w
 }
 
 // StartWriterPod creates a pod running the Redis image that writes prefix:0, prefix:1, ... to the

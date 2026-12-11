@@ -218,7 +218,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 # We use count=1 to disable test caching and force the tests to run every time.
 .PHONY: test
 test: manifests generate fmt vet ## Run unit tests.
-	go test $$(go list ./... | grep -v /e2e | grep -v /test/integration | grep -v /test/chaos) -coverprofile cover.out -count=1
+	go test $$(go list ./... | grep -v -E '/test/(e2e|integration|chaos)$$') -coverprofile cover.out -count=1
 
 .PHONY: coverage
 coverage: test ## HTML coverage from unit tests only.
@@ -381,6 +381,8 @@ K6_IMG ?= localhost:$(REGISTRY_PORT)/redkey-k6:dev
 # CHAOS_K6_VUS: number of k6 virtual users for the load deployment (default 10).
 # CHAOS_DISRUPTION_INTERVAL: base cadence in seconds for the background pod disruptor (default 60).
 # CHAOS_DISRUPTION_REBALANCE_INTERVAL: slower cadence in seconds used while only a slot rebalance is pending (default 120).
+# CHAOS_CLIENT_LIMITS: what a spec does when the client probe saw more than its limits: enforce (default), warn or off.
+# CHAOS_CLIENT_LIMITS_FACTOR: multiplies every client limit, for a runner slower than the one they were calibrated on (default 1).
 CHAOS_ITERATIONS ?=
 CHAOS_SOAK_DURATION ?=
 CHAOS_SEED ?=
@@ -388,6 +390,8 @@ CHAOS_KEEP_NAMESPACE_ON_FAILED ?=
 CHAOS_K6_VUS ?=
 CHAOS_DISRUPTION_INTERVAL ?=
 CHAOS_DISRUPTION_REBALANCE_INTERVAL ?=
+CHAOS_CLIENT_LIMITS ?=
+CHAOS_CLIENT_LIMITS_FACTOR ?=
 
 # CHAOS_ENV collects all chaos env vars that are set, to forward them to the test process.
 CHAOS_ENV = IMAGE_OPERATOR=$(IMAGE_OPERATOR) IMAGE_ROBIN=$(IMAGE_ROBIN) K6_IMG=$(K6_IMG)
@@ -398,6 +402,8 @@ CHAOS_ENV += $(if $(CHAOS_KEEP_NAMESPACE_ON_FAILED),CHAOS_KEEP_NAMESPACE_ON_FAIL
 CHAOS_ENV += $(if $(CHAOS_K6_VUS),CHAOS_K6_VUS=$(CHAOS_K6_VUS),)
 CHAOS_ENV += $(if $(CHAOS_DISRUPTION_INTERVAL),CHAOS_DISRUPTION_INTERVAL=$(CHAOS_DISRUPTION_INTERVAL),)
 CHAOS_ENV += $(if $(CHAOS_DISRUPTION_REBALANCE_INTERVAL),CHAOS_DISRUPTION_REBALANCE_INTERVAL=$(CHAOS_DISRUPTION_REBALANCE_INTERVAL),)
+CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS),CHAOS_CLIENT_LIMITS=$(CHAOS_CLIENT_LIMITS),)
+CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS_FACTOR),CHAOS_CLIENT_LIMITS_FACTOR=$(CHAOS_CLIENT_LIMITS_FACTOR),)
 
 .PHONY: k6-build
 k6-build: ## Build the k6 load-generator image used by chaos tests.
