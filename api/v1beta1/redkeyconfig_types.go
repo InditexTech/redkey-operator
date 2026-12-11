@@ -92,6 +92,7 @@ const (
 	ConditionSlotsCovered        = "SlotsCovered"        // All 16384 hash slots are assigned.
 	ConditionSlotsBalanced       = "SlotsBalanced"       // Slots are evenly distributed across primaries.
 	ConditionReplicasBalanced    = "ReplicasBalanced"    // Replicas are correctly spread across primaries.
+	ConditionReplicasLinked      = "ReplicasLinked"      // Every replica has its link to its primary up and holds a complete copy.
 	ConditionClusterCheckPassing = "ClusterCheckPassing" // redis-cli --cluster check reports no problems.
 )
 

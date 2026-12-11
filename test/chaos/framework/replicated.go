@@ -1,0 +1,263 @@
+// SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL, S.A. (INDITEX, S.A.)
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package framework
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
+)
+
+// The specs for clusters with replicas read the live topology and keys with the helpers of the E2E
+// framework (roles come from each node's own view, never from StatefulSet ordinals) and add to it
+// the control data, the pod faults and the atomic slot migration (ASM) monitor that chaos needs.
+
+const (
+	// ControlKeyPrefix prefixes the control keys: ctl:0..ctl:N-1 with value N, written without TTL
+	// before a fault and required to exist, with their value, after the recovery.
+	ControlKeyPrefix = "ctl"
+	// ControlKeyCount is how many control keys the specs write: enough to hit every shard.
+	ControlKeyCount = 300
+	// ProbeKeyPrefix prefixes the keys of the client probe pod (see e2e.StartWriterPod).
+	ProbeKeyPrefix = "probe"
+)
+
+// SeedControlKeys writes ctl:0..ctl:count-1 through a cluster-aware redis-cli on the given pod.
+func SeedControlKeys(namespace, pod string, count int) error {
+	return e2e.InsertKeysBulk(namespace, pod, ControlKeyPrefix, count)
+}
+
+// SeedBallast writes keys random keys of size bytes, without TTL, through a cluster-aware
+// redis-benchmark on the given pod, so slot migrations and synchronizations move real data.
+func SeedBallast(ctx context.Context, namespace, pod string, keys, size int) error {
+	cmd := fmt.Sprintf("redis-benchmark --cluster -h 127.0.0.1 -p 6379 -t set -n %d -r 1000000000 -d %d -P 16 -c 8 -q",
+		keys, size)
+	if _, stderr, err := e2e.ExecInPodContext(ctx, namespace, pod, "", cmd); err != nil {
+		return fmt.Errorf("writing %d ballast keys of %d bytes from %s: %w (stderr: %s)", keys, size, pod, err, stderr)
+	}
+	return nil
+}
+
+// MissingControlKeys returns the control keys that the slot-owning primaries do not serve with
+// their value.
+func MissingControlKeys(ctx context.Context, c client.Client, namespace, clusterName string) ([]string, error) {
+	values, err := e2e.ReadClusterKeys(ctx, c, namespace, clusterName, ControlKeyPrefix+":*")
+	if err != nil {
+		return nil, err
+	}
+	indexes := make([]int, ControlKeyCount)
+	for i := range indexes {
+		indexes[i] = i
+	}
+	return e2e.MissingKeys(values, ControlKeyPrefix, indexes), nil
+}
+
+// controlKeyCount returns how many control keys the Redis node of a pod holds.
+func controlKeyCount(ctx context.Context, namespace, pod string) (int, error) {
+	stdout, stderr, err := e2e.ExecInPodContext(ctx, namespace, pod, "",
+		fmt.Sprintf("redis-cli --scan --pattern '%s:*' | wc -l", ControlKeyPrefix))
+	if err != nil {
+		return 0, fmt.Errorf("counting control keys on %s: %w (stderr: %s)", pod, err, stderr)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(stdout))
+	if err != nil {
+		return 0, fmt.Errorf("counting control keys on %s: unexpected output %q", pod, stdout)
+	}
+	return n, nil
+}
+
+// ReplicaControlKeyGaps returns a description for every replica that holds fewer control keys than
+// its primary: a replica that has not completed its synchronization, or lost its copy.
+func ReplicaControlKeyGaps(ctx context.Context, c client.Client, namespace, clusterName string) ([]string, error) {
+	t, err := e2e.GetTopology(ctx, c, namespace, clusterName)
+	if err != nil {
+		return nil, err
+	}
+	var gaps []string
+	for _, owner := range t.SlotOwners() {
+		want, err := controlKeyCount(ctx, namespace, owner.Pod)
+		if err != nil {
+			return nil, err
+		}
+		for _, replica := range t.ReplicasOf(owner.Myself.ID) {
+			got, err := controlKeyCount(ctx, namespace, replica.Pod)
+			if err != nil {
+				return nil, err
+			}
+			if got != want {
+				gaps = append(gaps, fmt.Sprintf("%s holds %d of the %d control keys of its primary %s",
+					replica.Pod, got, want, owner.Pod))
+			}
+		}
+	}
+	return gaps, nil
+}
+
+// PodUID returns the UID of a pod, or an error if it does not exist.
+func PodUID(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (types.UID, error) {
+	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	return pod.UID, nil
+}
+
+// DeletePodNamed deletes a pod with its normal grace period, as a drain or a deletion would, and
+// returns the UID it had so WaitPodReplaced can tell the replacement apart.
+func DeletePodNamed(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (types.UID, error) {
+	uid, err := PodUID(ctx, clientset, namespace, name)
+	if err != nil {
+		return "", fmt.Errorf("getting pod %s before deleting it: %w", name, err)
+	}
+	if err := clientset.CoreV1().Pods(namespace).Delete(ctx, name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return "", fmt.Errorf("deleting pod %s: %w", name, err)
+	}
+	return uid, nil
+}
+
+// WaitPodReplaced waits until a pod with the given name exists with a UID other than old and is
+// Running and Ready: the StatefulSet recreated it and Kubernetes considers it ready.
+func WaitPodReplaced(
+	ctx context.Context, clientset kubernetes.Interface, namespace, name string, old types.UID, timeout time.Duration,
+) error {
+	err := wait.PollUntilContextTimeout(ctx, time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, nil
+		}
+		return pod.UID != old && pod.DeletionTimestamp == nil && e2e.IsPodReady(pod), nil
+	})
+	if err != nil {
+		return fmt.Errorf("pod %s was not replaced by a Ready pod (old UID %s): %w", name, old, err)
+	}
+	return nil
+}
+
+// PVCUID returns the UID of the PersistentVolumeClaim the StatefulSet created for a pod.
+func PVCUID(ctx context.Context, clientset kubernetes.Interface, namespace, podName string) (types.UID, error) {
+	pvc, err := clientset.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, "data-"+podName, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("getting the PVC of pod %s: %w", podName, err)
+	}
+	return pvc.UID, nil
+}
+
+// PodNode returns the name of the node a pod is scheduled on.
+func PodNode(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (string, error) {
+	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	return pod.Spec.NodeName, nil
+}
+
+// IsPodReady reports whether the pod is Running and Ready.
+func IsPodReady(pod *corev1.Pod) bool {
+	return e2e.IsPodReady(pod)
+}
+
+// MigrationTask is an atomic slot migration task as reported by CLUSTER MIGRATION STATUS ALL.
+type MigrationTask struct {
+	Pod         string // pod that reported the task
+	ID          string
+	State       string
+	Operation   string
+	Source      string // node ID
+	Destination string // node ID
+	Slots       string
+}
+
+func (m MigrationTask) String() string {
+	return fmt.Sprintf("%s: task %s %s state=%s slots=%s source=%s destination=%s",
+		m.Pod, m.ID, m.Operation, m.State, m.Slots, m.Source, m.Destination)
+}
+
+// migrationDone lists the states of a task that no longer moves data.
+func migrationDone(state string) bool {
+	switch strings.ToLower(state) {
+	case "completed", "canceled", "cancelled", "failed":
+		return true
+	}
+	return false
+}
+
+// ParseMigrationStatus parses the output of redis-cli CLUSTER MIGRATION STATUS ALL run without a
+// terminal: a flat list of lines alternating field names and values, one run of fields per task.
+func ParseMigrationStatus(pod, output string) []MigrationTask {
+	var tasks []MigrationTask
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		field := strings.TrimSpace(lines[i])
+		value := strings.TrimSpace(lines[i+1])
+		switch field {
+		case "id":
+			tasks = append(tasks, MigrationTask{Pod: pod, ID: value})
+		case "state", "operation", "source", "destination", "slots":
+			if len(tasks) == 0 {
+				continue
+			}
+			t := &tasks[len(tasks)-1]
+			switch field {
+			case "state":
+				t.State = value
+			case "operation":
+				t.Operation = value
+			case "source":
+				t.Source = value
+			case "destination":
+				t.Destination = value
+			case "slots":
+				t.Slots = value
+			}
+		}
+	}
+	return tasks
+}
+
+// ActiveMigrationTasks returns the atomic slot migration tasks that are still moving data on the
+// live Redis pods of the cluster. Pods that cannot be queried are skipped.
+func ActiveMigrationTasks(
+	ctx context.Context, clientset kubernetes.Interface, namespace, clusterName string,
+) ([]MigrationTask, error) {
+	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: RedisPodsSelector(clusterName),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var active []MigrationTask
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.DeletionTimestamp != nil || !e2e.IsPodReady(pod) {
+			continue
+		}
+		execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		stdout, _, err := e2e.ExecInPodContext(execCtx, namespace, pod.Name, "", "redis-cli cluster migration status all")
+		cancel()
+		if err != nil {
+			continue
+		}
+		for _, t := range ParseMigrationStatus(pod.Name, stdout) {
+			if !migrationDone(t.State) {
+				active = append(active, t)
+			}
+		}
+	}
+	return active, nil
+}

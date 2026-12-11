@@ -118,6 +118,7 @@ conditions on each `RedkeyConfig`, which the Operator aggregates onto the `Redke
 | `SlotsCovered` | All 16384 hash slots are assigned |
 | `SlotsBalanced` | Slots are evenly distributed across primaries |
 | `ReplicasBalanced` | Replicas are correctly spread across primaries |
+| `ReplicasLinked` | Every replica has its link to its primary up, that is, holds a complete copy of its shard. It is `False` while a replica loads its first synchronization and when a replica never reconnects, so a shard whose replica is not linked is not reported as healthy |
 | `ClusterCheckPassing` | `redis-cli --cluster check` reports no problems |
 
 These conditions are an **orthogonal health axis** and do **not** affect `Phase`

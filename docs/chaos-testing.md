@@ -88,8 +88,10 @@ logs them, and records an action count that the spec asserts to prove disruption
 
 ## Scenarios
 
-The suite is organized into three top-level `Describe` blocks. Every scenario starts a k6 load
-deployment, runs `CHAOS_ITERATIONS` iterations of fault injection, and verifies the cluster recovers
+The suite is organized into top-level `Describe` blocks. *Chaos Under Load* and *Topology Corruption
+Recovery* create clusters without replicas; the scenarios for clusters with replicas
+[follow them](#clusters-with-replicas-label-chaos-replicated). Every *Chaos Under Load* scenario
+starts a k6 load deployment, runs `CHAOS_ITERATIONS` iterations of fault injection, and verifies the cluster recovers
 (`status.phase == Ready`, the operator observed the latest spec, the highest-sequence config is
 `Applied`/`Ready`, the expected pod count with all pods Running, and the aggregated **`Healthy`
 condition** is `True`) between iterations and at the end.
@@ -128,6 +130,101 @@ all 16384 slots assigned and no node in a fail state.
 | Mid-migration slots | Leaves a slot in `migrating`/`importing` state across two nodes, simulating an interrupted resharding. |
 | Primary → replica demotion | Flushes a primary's slots and forces it to replicate another primary. |
 
+### Clusters with replicas (`Label: chaos, replicated`)
+
+The scenarios above create ephemeral clusters **without replicas**. The `replicated` scenarios
+(`test/chaos/replicated_*_test.go` and `drain_test.go`) cover clusters with `replicasPerPrimary > 0`:
+ephemeral 3 primaries × 1 replica as the base, with a persistent (AOF on a PVC per node) variant and
+a 2-replica variant. They do **not** use the disruptor: each spec injects a specific fault at a
+known moment, so a failure tells which transition broke. The deterministic E2E specs in
+`test/e2e/upgrade_*` keep covering the faults tied to one phase of a Rolling N+1 upgrade (a primary
+deleted during the transfer, Robin restarted while the reserve syncs or the old pods are recycled);
+these add the faults repeated or combined under load.
+
+**What every spec checks.** The fixture writes 300 *control keys* (`ctl:*`, no TTL) and 60 000
+ballast keys of 1 KiB before the fault, and waits until every replica holds the control keys. The
+Redis configuration uses `volatile-lru` so the k6 load, which writes keys with a TTL, is evicted and
+the control keys never are. While the spec runs, k6 drives load and a *probe pod* writes keys through
+the cluster Service like a cluster-aware client. After each fault the spec requires:
+
+- the Redkey `Ready` and `Healthy` (`WaitForChaosReady`);
+- the roles read from every node's own `CLUSTER NODES`, never from StatefulSet ordinals: exactly the
+  expected number of slot-owning primaries covering the 16 384 slots, each with exactly the expected
+  replicas **linked** (`master_link_status:up`), no ghost nodes and no open slots; and the same slot
+  range per shard when the number of primaries does not change;
+- every control key served by the primaries **and** held by every replica;
+- a client write and read through the Service;
+- that the fault was really injected: the pod has a new UID before the spec moves on.
+
+The writes acknowledged during a fault are *not* required to survive an abrupt loss of a primary:
+Redis replicates asynchronously, so that window exists in any Redis cluster. The specs log what the
+probe saw during each fault (`PROBE ...` lines: acknowledged and failed writes and the longest time
+without an acknowledged write) instead of asserting a bound.
+
+| Label | Scenario |
+| ----- | -------- |
+| `ready` | **Ready cluster, 3×1 ephemeral.** A replica and then the primary of the same shard are deleted under load, with the redundancy recovered between them: the replica must take the shard. A primary is lost while Robin and the operator are down (they are scaled to zero together because the operator would restore Robin): Redis alone promotes the replica and Robin heals the recreated pod afterwards. Mixed faults: a replica, a primary, Robin and a replica, Robin and a primary, the operator and a primary, a replica and the primary of another shard, in a seeded random order with every kind once before any repeats. |
+| `ready, persistent` | **3×1 persistent.** A primary and a replica are deleted and recreated on their PersistentVolumeClaims. The recreated primary may return before Redis starts a failover, so a promotion is not required: the claim is kept and the data recovered. |
+| `ready, r2` | **3×2 ephemeral.** A replica and then, before it recovers, the primary of the same shard. The spec checks that the other replica was synchronized and the deleted one was not, so the faults overlap; the synchronized replica must take the shard and both replicas must be restored. |
+| `scale-down` | **4→3 primaries, 1 replica.** Coordinated failovers first place two primaries on the ordinals the StatefulSet shrink removes; Robin must fail a kept shard over to a surviving replica. A probe requires that **no node that serves slots is ever flagged failing, terminating or gone**. Three cases: no fault; Robin restarted at the failover (the `FailingOver` substatus, or the first sign in the topology); Robin restarted while an atomic slot migration (ASM) is in progress. |
+| `scale-up` | **3→4 primaries, 1 replica.** The migrations are held in progress and a replica, and in another case the *source primary* of a migration, is deleted. Redis fails the source over to its replica and the orphaned migration completes against it. |
+| `replicas` | **1→2→1 replicas per primary.** Robin is restarted while a new replica synchronizes; when the number goes back to 1 every shard must keep one synchronized replica, not only the right number of pods. |
+| `upgrade` | **Rolling N+1 upgrade.** A reserve pod deleted while it synchronizes (ephemeral), and Robin restarted in the final handover of the shard served by the extra pods (persistent). The recorded partition never increases, the extra pods are added once, the upgrade record ConfigMap is gone at the end, and the slot ranges and keys are unchanged. |
+| `soak` | **Soak** (see below). |
+| `drain` | **Node drains** (see below). |
+
+To hold an ASM migration in progress the `scale-down` and `scale-up` specs use
+`DEBUG ASM-FAILPOINT migrate-main-channel handoff-prep` (the clusters enable
+`enable-debug-command`) and release it afterwards. A `redis-cli` that dies mid-task leaves the task
+running inside Redis; the new Robin retries and finishes the drain once the stall is released.
+
+#### Soak (`Label: chaos, replicated, soak`)
+
+The scenarios above each inject a fault once. The soak keeps one cluster under k6 load and the client
+probe for `CHAOS_SOAK_DURATION` (default 20 minutes) while **rounds of faults and operations follow
+one another**, and requires the same checks after every round and after every fault inside it. It
+runs on the ephemeral cluster and, as a second spec, on the persistent one (`soak, persistent`).
+The kinds of round, in a seeded random order where each kind occurs once before any repeats:
+
+- **faults:** two or three faults in a row on a Ready cluster, each recovered before the next. The
+  kinds are those of the mixed spec: a replica, a primary, Robin and a replica, Robin and a primary,
+  the operator and a primary, and a replica plus the primary of another shard;
+- **scale:** a scale-up to 4 primaries and a scale-down back to 3. The slot ranges of the new
+  topology become the baseline for the following rounds;
+- **replicas:** one replica per primary to two, and back to one;
+- **upgrade:** a Rolling N+1 upgrade to the other of two Redis images, alternating; the upgrade
+  record must be gone when it finishes.
+
+During every operation of a round, faults are injected at a steady, jittered cadence (a third of
+`CHAOS_DISRUPTION_INTERVAL`, at least 15 s) until the operation completes, at most five per
+operation. **A fault is injected only when every shard has a replica linked to its primary**, so
+the soak never deletes the last valid copy of a shard: a pod is lost, the shard recovers, and only
+then can another pod be lost. Faults on different shards can overlap. A round in progress always
+finishes, so the spec can run past the duration, and it fails if it injected fewer than two faults.
+
+#### Node drains (`Label: chaos, replicated, drain`)
+
+These specs need more than one node, so they run in their own Kind cluster
+(`test/config/kind-config-drain.yaml`: one control plane and seven workers) with
+`make test-chaos-drain`; in the single-node cluster they are skipped. The cluster is created with
+`pdb.enabled: true`, `pdbSizeUnavailable: 1` and a required pod anti-affinity override so each of
+its six Redis pods has its own node, and the evictions go through the Eviction API (so the budget is
+enforced) like `kubectl drain`. This is the configuration that exists today: the readiness of the
+Redis container is the TCP one and there is no `preStop` failover.
+
+- **Drain of the node of a primary.** The first eviction must be allowed; the specs log how long the
+  replacement takes to be Ready for Kubernetes and how long until the shard is redundant again, and
+  what the client saw.
+- **A second drain right after the first, on another shard.** After the first replacement is Ready
+  the first node is uncordoned (as an upgraded node would be) and a pod of another shard is
+  evicted. The spec logs whether the budget blocked it (`DRAIN second eviction: the budget blocked
+  it ...`) or let it through while the first shard was not yet redundant (`GAP`). Both outcomes pass:
+  they require recovery and no data loss, and never delete the last copy of a shard on purpose.
+
+A readiness that reports not ready until the cluster is healthy is a separate piece of work. When it
+exists these specs should require the second eviction to be blocked until the first shard is
+redundant again.
+
 ## How to run
 
 The chaos suite needs a Kubernetes cluster plus the operator, Robin and k6 images. By default it
@@ -154,12 +251,30 @@ make test-chaos LABEL=topology
 make test-chaos LABEL=nopurge
 ```
 
-Prepare or tear down the Kind cluster explicitly:
+```shell
+# The scenarios for clusters with replicas (without the node drains)
+make test-chaos LABEL='replicated && !drain'
+
+# One group of them
+make test-chaos LABEL=scale-down
+
+# Only the soak, for an hour
+make test-chaos LABEL=soak CHAOS_SOAK_DURATION=1h
+
+# The node drains, in a multi-node Kind cluster created for them
+make test-chaos-drain
+```
+
+Prepare or tear down the Kind clusters explicitly:
 
 ```shell
-make setup-test-chaos    # create the Kind cluster ahead of time
-make cleanup-test-chaos  # delete the Kind cluster
+make setup-test-chaos          # create the Kind cluster ahead of time
+make cleanup-test-chaos        # delete the Kind cluster
+make cleanup-test-chaos-drain  # delete the multi-node Kind cluster of the node drains
 ```
+
+The upgrade scenarios move the cluster to `REDIS_IMAGE_UPGRADE` (default `redis:8.10-alpine`), so
+that image must be available to the nodes.
 
 ## Environment variables
 
@@ -170,13 +285,15 @@ make cleanup-test-chaos  # delete the Kind cluster
 | `REDIS_IMAGE` | `redis:8.10` | Redis image for cluster nodes. |
 | `K6_IMG` | `localhost:5005/redkey-k6:dev` | k6 load-generator image (built with the xk6-redis extension via `make k6-build`). |
 | `CHAOS_ITERATIONS` | `3` | Number of fault-injection iterations per scenario. More iterations increase coverage and run time. |
+| `CHAOS_SOAK_DURATION` | `20m` | How long each soak spec keeps the cluster under load and disruption, as a Go duration (`12m`, `1h`). |
 | `CHAOS_SEED` | *(auto: Ginkgo random seed)* | Fixed RNG seed for reproducibility. The seed used is printed at suite start so a failing run can be replayed. |
 | `CHAOS_K6_VUS` | `10` | Number of k6 virtual users generating load. |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |
 | `TEST_PARALLEL_PROCESS` | `1` | Number of parallel Ginkgo processes. Each process runs a scenario in its own isolated namespace with a dedicated operator, so higher values require proportionally more cluster resources. |
-| `LABEL` | *(unset)* | Ginkgo label filter (`load`, `nopurge`, `topology`, `chaos`). |
+| `REDIS_IMAGE_UPGRADE` | `redis:8.10-alpine` | Image the Rolling N+1 upgrade scenarios of clusters with replicas move the cluster to. |
+| `LABEL` | *(unset)* | Ginkgo label filter (`load`, `nopurge`, `topology`, `replicated`, `drain`, `chaos`, ...). |
 
 ## Diagnosing failures
 

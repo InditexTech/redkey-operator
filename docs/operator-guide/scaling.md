@@ -347,7 +347,7 @@ status:
       status: Unknown
       reason: ScaledToZero
       message: Data-plane health checks are not applicable while the Redkey is scaled to zero
-    # MembershipHealthy, SlotsCovered, SlotsBalanced, ReplicasBalanced and ClusterCheckPassing:
+    # MembershipHealthy, SlotsCovered, SlotsBalanced, ReplicasBalanced, ReplicasLinked and ClusterCheckPassing:
     # same as Healthy
 ```
 

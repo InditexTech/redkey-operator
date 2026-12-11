@@ -288,6 +288,7 @@ var healthConditionTypes = []string{
 	redisv1.ConditionSlotsCovered,
 	redisv1.ConditionSlotsBalanced,
 	redisv1.ConditionReplicasBalanced,
+	redisv1.ConditionReplicasLinked,
 	redisv1.ConditionClusterCheckPassing,
 }
 

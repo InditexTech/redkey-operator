@@ -29,7 +29,8 @@ const (
 )
 
 // writerScript writes prefix:i = i with a cluster-aware redis-cli, one key per invocation, printing
-// "ACK i" when the SET replied OK and "ERR i <seed> <reply>" otherwise, until the stop file exists.
+// "ACK i <ms>" when the SET replied OK and "ERR i <ms> <seed> <reply>" otherwise, where <ms> is the
+// Unix time in milliseconds at which the SET returned, until the stop file exists.
 // It then prints DONE and stays alive so its logs can be read. Like a cluster client, it bootstraps
 // from a seed of the cluster's Service that reports cluster_state:ok, and picks another one after
 // an error: the headless Service also publishes pods that have not joined the cluster yet, which
@@ -48,7 +49,8 @@ while [ ! -f %[1]s ]; do
     done
   fi
   r=$(timeout 5 redis-cli -c -h "${seed:-%[2]s}" SET %[3]s:$i $i 2>&1)
-  if [ "$r" = "OK" ]; then echo "ACK $i"; else echo "ERR $i ${seed:-none}" $r; seed=""; fi
+  t=$(date +%%s%%3N)
+  if [ "$r" = "OK" ]; then echo "ACK $i $t"; else echo "ERR $i $t ${seed:-none}" $r; seed=""; fi
   i=$((i+1))
   sleep 0.05
 done
@@ -64,12 +66,40 @@ type WriterPod struct {
 	Prefix    string
 }
 
+// WriterEvent is one SET of a WriterPod: when it returned and whether it replied OK.
+type WriterEvent struct {
+	Time time.Time
+	OK   bool
+}
+
 // WriterResult summarizes the log of a WriterPod.
 type WriterResult struct {
-	Acked              []int    // indexes of the keys whose SET replied OK
-	Errors             int      // SETs that did not reply OK
-	LongestErrorStreak int      // longest run of consecutive failed SETs
-	SampleErrors       []string // first error lines
+	Acked              []int         // indexes of the keys whose SET replied OK
+	Errors             int           // SETs that did not reply OK
+	LongestErrorStreak int           // longest run of consecutive failed SETs
+	SampleErrors       []string      // first error lines
+	Events             []WriterEvent // every SET with a timestamp, in log order
+}
+
+// Window summarizes the SETs that returned in [from, to]: how many were acknowledged and how many
+// failed, and the longest time without an acknowledged SET (the gap before the first and after the
+// last acknowledgement of the window counts too, so an outage that spans the whole window shows up).
+func (r WriterResult) Window(from, to time.Time) (acked, failed int, longestGap time.Duration) {
+	last := from
+	for _, e := range r.Events {
+		if e.Time.Before(from) || e.Time.After(to) {
+			continue
+		}
+		if !e.OK {
+			failed++
+			continue
+		}
+		acked++
+		longestGap = max(longestGap, e.Time.Sub(last))
+		last = e.Time
+	}
+	longestGap = max(longestGap, to.Sub(last))
+	return acked, failed, longestGap
 }
 
 // StartWriterPod creates a pod running the Redis image that writes prefix:0, prefix:1, ... to the
@@ -152,7 +182,30 @@ func (w *WriterPod) Delete(ctx context.Context, c client.Client) error {
 	return client.IgnoreNotFound(c.Delete(ctx, pod, client.GracePeriodSeconds(0)))
 }
 
-// ParseWriterLog parses the "ACK i" and "ERR i ..." lines of a writer log.
+// RoundTrip writes a key and reads it back from the writer pod, the way a cluster client would: it
+// tries the addresses of the cluster's Service until one that is part of the cluster serves both
+// commands. It fails when none does, so it proves a client can use the cluster right now.
+func (w *WriterPod) RoundTrip(ctx context.Context, clusterName, key string) error {
+	script := fmt.Sprintf(`for ip in $(getent ahostsv4 %[1]s | awk '{print $1}' | sort -u | shuf); do
+  set_reply=$(timeout 5 redis-cli -c -h "$ip" SET %[2]s ok 2>&1)
+  get_reply=$(timeout 5 redis-cli -c -h "$ip" GET %[2]s 2>&1)
+  if [ "$set_reply" = OK ] && [ "$get_reply" = ok ]; then
+    echo ROUNDTRIP-OK
+    exit 0
+  fi
+done
+echo ROUNDTRIP-FAILED`, clusterName, key)
+	stdout, stderr, err := ExecInPodContext(ctx, w.Namespace, w.Name, "", script)
+	if err != nil {
+		return fmt.Errorf("round trip of %s in %s: %w (stderr: %s)", key, w.Name, err, stderr)
+	}
+	if !strings.Contains(stdout, "ROUNDTRIP-OK") {
+		return fmt.Errorf("no address of Service %s served SET and GET of %s: %s", clusterName, key, stdout)
+	}
+	return nil
+}
+
+// ParseWriterLog parses the "ACK i <ms>" and "ERR i <ms> ..." lines of a writer log.
 func ParseWriterLog(logs string) WriterResult {
 	var res WriterResult
 	streak := 0
@@ -164,6 +217,18 @@ func ParseWriterLog(logs string) WriterResult {
 		i, err := strconv.Atoi(fields[1])
 		if err != nil {
 			continue
+		}
+		var at time.Time
+		if len(fields) > 2 {
+			if ms, perr := strconv.ParseInt(fields[2], 10, 64); perr == nil {
+				at = time.UnixMilli(ms)
+			}
+		}
+		switch fields[0] {
+		case "ACK":
+			res.Events = append(res.Events, WriterEvent{Time: at, OK: true})
+		case "ERR":
+			res.Events = append(res.Events, WriterEvent{Time: at})
 		}
 		switch fields[0] {
 		case "ACK":

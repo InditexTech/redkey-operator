@@ -243,6 +243,10 @@ fuzz: ## Run each Go fuzz target for FUZZTIME (e.g. make fuzz FUZZTIME=10s).
 # - CERT_MANAGER_INSTALL_SKIP=true
 KIND_CLUSTER ?= $(NAME)-dev
 
+# KIND_CONFIG is the Kind configuration used to create the cluster; the chaos node-drain specs
+# override it with a multi-node one (see test-chaos-drain).
+KIND_CONFIG ?= test/config/kind-config.yaml
+
 .PHONY: setup-kind
 setup-kind: kind ## Set up a Kind cluster for local tests if it does not exist
 	@registry_created=false; \
@@ -259,7 +263,7 @@ setup-kind: kind ## Set up a Kind cluster for local tests if it does not exist
 		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
 	else \
 		echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-		$(KIND) create cluster --name $(KIND_CLUSTER) --config test/config/kind-config.yaml; \
+		$(KIND) create cluster --name $(KIND_CLUSTER) --config $(KIND_CONFIG); \
 		if [ "$$registry_created" = "true" ]; then \
 			echo "Connecting registry to cluster nodes..."; \
 			for node in $$($(KIND) get nodes --name $(KIND_CLUSTER)); do \
@@ -371,12 +375,14 @@ K6_IMG ?= localhost:$(REGISTRY_PORT)/redkey-k6:dev
 
 # Chaos tuning variables (passed as env vars to the test binary).
 # CHAOS_ITERATIONS: number of chaos iterations per scenario (default 3).
+# CHAOS_SOAK_DURATION: how long the soak specs of clusters with replicas run, as a Go duration (default 20m).
 # CHAOS_SEED: fixed RNG seed for reproducible chaos (default: Ginkgo random seed).
 # CHAOS_KEEP_NAMESPACE_ON_FAILED: if set, preserve the namespace of a failed spec for inspection.
 # CHAOS_K6_VUS: number of k6 virtual users for the load deployment (default 10).
 # CHAOS_DISRUPTION_INTERVAL: base cadence in seconds for the background pod disruptor (default 60).
 # CHAOS_DISRUPTION_REBALANCE_INTERVAL: slower cadence in seconds used while only a slot rebalance is pending (default 120).
 CHAOS_ITERATIONS ?=
+CHAOS_SOAK_DURATION ?=
 CHAOS_SEED ?=
 CHAOS_KEEP_NAMESPACE_ON_FAILED ?=
 CHAOS_K6_VUS ?=
@@ -386,6 +392,7 @@ CHAOS_DISRUPTION_REBALANCE_INTERVAL ?=
 # CHAOS_ENV collects all chaos env vars that are set, to forward them to the test process.
 CHAOS_ENV = IMAGE_OPERATOR=$(IMAGE_OPERATOR) IMAGE_ROBIN=$(IMAGE_ROBIN) K6_IMG=$(K6_IMG)
 CHAOS_ENV += $(if $(CHAOS_ITERATIONS),CHAOS_ITERATIONS=$(CHAOS_ITERATIONS),)
+CHAOS_ENV += $(if $(CHAOS_SOAK_DURATION),CHAOS_SOAK_DURATION=$(CHAOS_SOAK_DURATION),)
 CHAOS_ENV += $(if $(CHAOS_SEED),CHAOS_SEED=$(CHAOS_SEED),)
 CHAOS_ENV += $(if $(CHAOS_KEEP_NAMESPACE_ON_FAILED),CHAOS_KEEP_NAMESPACE_ON_FAILED=$(CHAOS_KEEP_NAMESPACE_ON_FAILED),)
 CHAOS_ENV += $(if $(CHAOS_K6_VUS),CHAOS_K6_VUS=$(CHAOS_K6_VUS),)
@@ -420,9 +427,20 @@ else
 		./test/chaos/
 endif
 
+# KIND_CLUSTER_CHAOS_DRAIN is the multi-node Kind cluster of the node-drain chaos specs.
+KIND_CLUSTER_CHAOS_DRAIN ?= $(NAME)-test-chaos-drain
+
+.PHONY: test-chaos-drain
+test-chaos-drain: ## Run the node-drain chaos specs in a multi-node Kind cluster (1 control plane, 7 workers).
+	$(MAKE) test-chaos KIND_CLUSTER_CHAOS=$(KIND_CLUSTER_CHAOS_DRAIN) KIND_CONFIG=test/config/kind-config-drain.yaml LABEL=drain
+
 .PHONY: cleanup-test-chaos
 cleanup-test-chaos: ## Tear down the Kind cluster used for chaos tests
 	$(MAKE) cleanup-kind KIND_CLUSTER=$(KIND_CLUSTER_CHAOS)
+
+.PHONY: cleanup-test-chaos-drain
+cleanup-test-chaos-drain: ## Tear down the multi-node Kind cluster used for the node-drain chaos specs
+	$(MAKE) cleanup-kind KIND_CLUSTER=$(KIND_CLUSTER_CHAOS_DRAIN)
 
 .PHONY: clean
 clean: ## Clean de build artifacts, installed tools, Go cache and generated files.

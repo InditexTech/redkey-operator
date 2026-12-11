@@ -54,6 +54,13 @@ const (
 // setupChaosNamespace creates an isolated namespace, deploys a namespace-scoped operator into it,
 // creates a Redis cluster and waits for it to be ready. It returns the created namespace.
 func setupChaosNamespace(prefix string, primaries int32, purgeKeysOnRebalance bool) *corev1.Namespace {
+	opts := framework.DefaultClusterOptions(clusterName, "", primaries, purgeKeysOnRebalance)
+	return setupChaosNamespaceWith(prefix, opts)
+}
+
+// setupChaosNamespaceWith is setupChaosNamespace for a cluster with the given options; the
+// namespace of the options is the one it creates.
+func setupChaosNamespaceWith(prefix string, opts framework.ClusterOptions) *corev1.Namespace {
 	namespace, err := framework.CreateNamespace(ctx, k8sClient, prefix)
 	Expect(err).NotTo(HaveOccurred(), "failed to create namespace")
 
@@ -62,8 +69,9 @@ func setupChaosNamespace(prefix string, primaries int32, purgeKeysOnRebalance bo
 	Expect(framework.WaitForOperatorAvailable(ctx, k8sClientset, namespace.Name)).To(Succeed(),
 		"operator did not become available in namespace %s", namespace.Name)
 
-	By(fmt.Sprintf("creating Redis cluster with %d primaries (purge=%v)", primaries, purgeKeysOnRebalance))
-	opts := framework.DefaultClusterOptions(clusterName, namespace.Name, primaries, purgeKeysOnRebalance)
+	By(fmt.Sprintf("creating Redis cluster with %d primaries and %d replicas per primary (purge=%v, persistent=%v)",
+		opts.Primaries, opts.ReplicasPerPrimary, opts.PurgeKeysOnRebalance, opts.Persistent))
+	opts.Namespace = namespace.Name
 	_, err = framework.CreateRedkey(ctx, k8sClient, opts)
 	Expect(err).NotTo(HaveOccurred(), "failed to create Redkey")
 
@@ -102,7 +110,13 @@ func teardownChaosNamespace(namespace *corev1.Namespace, k6DepName string) {
 
 // startK6OrFail starts a k6 load deployment and fails the test if it errors.
 func startK6OrFail(namespace, clusterName string) string {
-	depName, err := framework.StartK6LoadDeployment(ctx, k8sClientset, namespace, clusterName, defaultVUs)
+	return startK6WithVUs(namespace, clusterName, defaultVUs)
+}
+
+// startK6WithVUs starts a k6 load deployment with the given number of virtual users and fails the
+// test if it errors.
+func startK6WithVUs(namespace, clusterName string, vus int) string {
+	depName, err := framework.StartK6LoadDeployment(ctx, k8sClientset, namespace, clusterName, vus)
 	Expect(err).NotTo(HaveOccurred(), "failed to start k6 load deployment")
 	return depName
 }
