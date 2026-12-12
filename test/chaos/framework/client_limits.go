@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL, S.A. (INDITEX, S.A.)
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package framework
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
+)
+
+// ClientLimitsMode is what a spec does when the client probe saw more than its limits.
+type ClientLimitsMode string
+
+const (
+	// LimitsEnforce fails the spec.
+	LimitsEnforce ClientLimitsMode = "enforce"
+	// LimitsWarn logs the excess and lets the spec pass, to calibrate new limits.
+	LimitsWarn ClientLimitsMode = "warn"
+	// LimitsOff skips the check.
+	LimitsOff ClientLimitsMode = "off"
+)
+
+// DefaultNodeTimeout is the cluster-node-timeout Robin renders when the Redkey does not set one, used
+// when the value cannot be read from a Redis node.
+const DefaultNodeTimeout = 5 * time.Second
+
+// ClientLimits bounds what a client may see during a window of a spec: the fault (or operation) and
+// the recovery from it. They are relative to the cluster-node-timeout because that is what decides
+// how long the slots of a lost primary stay unavailable, so they hold for any value of it.
+type ClientLimits struct {
+	// Gap is the longest time without an acknowledged write, in node timeouts.
+	Gap float64
+	// FailedBase and FailedPerFault bound the writes that did not reply OK: a fixed number, plus one
+	// allowance for each fault injected in the window.
+	FailedBase     int
+	FailedPerFault int
+	// Streak is the longest run of consecutive failed writes.
+	Streak int
+	// FailedRatio, when it is not zero, bounds the fraction of the writes that failed instead of their
+	// number: it is meant for runs that last long and mix many faults.
+	FailedRatio float64
+}
+
+// The limits of the kinds of window the specs have. They were calibrated with what the probe saw on
+// Kind in five runs of the whole group (see docs/chaos-testing.md): each leaves a margin of at least
+// 1.5 over the worst value seen. The probe's writes block for up to 5 s when a node does not answer,
+// so the gaps it reports come in steps of about 5 s: one step is a lost primary that is failed over,
+// two are the worst case seen, and a third one is what the limits are there to catch.
+var (
+	// LimitsReplicaFault is for a window in which no primary is lost: a replica, Robin or the
+	// operator is deleted, or an operation runs that moves no primary out of service. Clients should
+	// hardly notice it.
+	LimitsReplicaFault = ClientLimits{Gap: 0.5, FailedBase: 2, FailedPerFault: 2, Streak: 2}
+	// LimitsPrimaryFault is for a window in which a primary is lost: its slots are unavailable until
+	// the cluster fails them over to a replica.
+	LimitsPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 8, Streak: 6}
+	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
+	// before the replica is back: the election starts with fewer candidates and takes longer.
+	LimitsOverlappingFaults = ClientLimits{Gap: 4, FailedBase: 2, FailedPerFault: 8, Streak: 6}
+	// LimitsOperation is for an operation (an upgrade or a change of the topology) with faults
+	// injected while it runs.
+	LimitsOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 8, Streak: 6}
+	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
+	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.015, Streak: 6}
+)
+
+// ClientAllowance is what ClientLimits allow in one window, for a given node timeout and number of
+// faults.
+type ClientAllowance struct {
+	Gap         time.Duration
+	Failed      int
+	Streak      int
+	FailedRatio float64
+}
+
+// Allow computes what the limits allow in a window with the given number of faults, with a cluster
+// whose cluster-node-timeout is nodeTimeout, multiplied by factor.
+func (l ClientLimits) Allow(faults int, nodeTimeout time.Duration, factor float64) ClientAllowance {
+	a := ClientAllowance{
+		Gap:         time.Duration(l.Gap * factor * float64(nodeTimeout)),
+		Streak:      int(math.Ceil(float64(l.Streak) * factor)),
+		FailedRatio: l.FailedRatio * factor,
+	}
+	if l.FailedRatio == 0 {
+		a.Failed = int(math.Ceil(float64(l.FailedBase+l.FailedPerFault*max(faults, 0)) * factor))
+	}
+	return a
+}
+
+// Violations returns what the client saw in the window beyond the allowance, one line each.
+func (a ClientAllowance) Violations(w e2e.WriterWindow) []string {
+	var v []string
+	if w.Gap > a.Gap {
+		v = append(v, fmt.Sprintf("the longest time without an acknowledged write was %s, above %s",
+			w.Gap.Round(100*time.Millisecond), a.Gap.Round(100*time.Millisecond)))
+	}
+	if w.Streak > a.Streak {
+		v = append(v, fmt.Sprintf("%d writes failed in a row, above %d", w.Streak, a.Streak))
+	}
+	if a.FailedRatio > 0 {
+		if total := w.Acked + w.Failed; total > 0 && float64(w.Failed) > a.FailedRatio*float64(total) {
+			v = append(v, fmt.Sprintf("%d of %d writes failed (%.2f %%), above %.2f %%",
+				w.Failed, total, 100*float64(w.Failed)/float64(total), 100*a.FailedRatio))
+		}
+	} else if w.Failed > a.Failed {
+		v = append(v, fmt.Sprintf("%d writes failed, above %d", w.Failed, a.Failed))
+	}
+	return v
+}
+
+// Usage describes how much of the allowance the window used, for the logs and for calibrating.
+func (a ClientAllowance) Usage(w e2e.WriterWindow) string {
+	failed := fmt.Sprintf("failed %d of %d", w.Failed, a.Failed)
+	if a.FailedRatio > 0 {
+		total := max(w.Acked+w.Failed, 1)
+		failed = fmt.Sprintf("failed %.2f %% of %.2f %%", 100*float64(w.Failed)/float64(total), 100*a.FailedRatio)
+	}
+	return fmt.Sprintf("gap %s of %s, %s, streak %d of %d", w.Gap.Round(100*time.Millisecond),
+		a.Gap.Round(100*time.Millisecond), failed, w.Streak, a.Streak)
+}
+
+// NodeTimeout returns the cluster-node-timeout of the Redis node in a pod, or DefaultNodeTimeout
+// when it cannot be read.
+func NodeTimeout(ctx context.Context, namespace, pod string) time.Duration {
+	out, _, err := e2e.ExecInPodContext(ctx, namespace, pod, "", "redis-cli config get cluster-node-timeout | tail -n 1")
+	if err != nil {
+		return DefaultNodeTimeout
+	}
+	ms, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || ms <= 0 {
+		return DefaultNodeTimeout
+	}
+	return time.Duration(ms) * time.Millisecond
+}

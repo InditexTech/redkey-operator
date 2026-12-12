@@ -118,6 +118,7 @@ conditions on each `RedkeyConfig`, which the Operator aggregates onto the `Redke
 | `SlotsCovered` | All 16384 hash slots are assigned |
 | `SlotsBalanced` | Slots are evenly distributed across primaries |
 | `ReplicasBalanced` | Replicas are correctly spread across primaries |
+| `ReplicasLinked` | Every replica has its link to its primary up, that is, holds a complete copy of its shard. It is `False` while a replica loads its first synchronization and when a replica never reconnects, so a shard whose replica is not linked is not reported as healthy |
 | `ClusterCheckPassing` | `redis-cli --cluster check` reports no problems |
 
 These conditions are an **orthogonal health axis** and do **not** affect `Phase`
@@ -246,11 +247,13 @@ The Substatus that will be applied to scaling operations depends on whether the 
 | `FormingCluster` | FastScaling, FastUpgrade | Building/reforming the cluster from scratch on the new nodes |
 | `DeletingResources` | ScaleToZero | Kubernetes objects (STS, SVC, CM, PDB) being deleted |
 | `DeletingPVCs` | ScaleToZero | PersistentVolumeClaims being removed |
-| `AddingExtraNode` | Upgrade (Rolling N+1) | Scaling the StatefulSet +1 (plus replicas) and meeting the extra node(s) |
-| `DrainingNode` | Upgrade (Rolling N+1) | Migrating slots from the current partition node to the destination node |
-| `RollingUpdate` | Upgrade (Rolling N+1) | Waiting for the partition pod to be recreated with the new spec, then re-joining it |
-| `MovingLastSlots` | Upgrade (Rolling N+1) | Migrating slots from the extra node back to node 0 |
-| `RemovingExtraNode` | Upgrade (Rolling N+1) | Forgetting the extra node and scaling the StatefulSet back to its original size |
+| `FailingOver` | ScaleDown, Upgrade (Rolling N+1) | Coordinated `CLUSTER FAILOVER` moving a shard's primary role to another pod |
+| `AddingExtraNode` | Upgrade (Rolling N+1) | Scaling the StatefulSet up by 1 primary + replicas and meeting the extra pods |
+| `SyncingReplicas` | Upgrade (Rolling N+1) | Upgraded pods replicating the primary of the shard being upgraded |
+| `RollingUpdate` | Upgrade (Rolling N+1) | Recreating the shard's previous pods with the new spec |
+| `ReleasingExtraNodes` | Upgrade (Rolling N+1) | Handing the shard served by the extra pods over to regular pods |
+| `RemovingExtraNode` | Upgrade (Rolling N+1) | Scaling the StatefulSet back to its original size and verifying the cluster |
+| `DrainingNode`, `MovingLastSlots` | Upgrade (Rolling N+1, Robin 0.2.x) | Slot-migration upgrade of Robin 0.2.x; newer Robin versions do not resume it |
 | `FastUpgrading` | Upgrade (Fast) | StatefulSet updated and pods deleted, waiting for recreation with the new image |
 | `Remediating` | Ready (health remediation) | The health-reconciler is healing an already-applied cluster (membership, slot coverage or rebalance); `Status` stays `Ready` |
 
@@ -331,9 +334,9 @@ redis-cluster-ephemeral   cluster   3           0          true        true     
 
 When using slot-migration scaling, slots are drained from surplus primaries before removing them:
 
-**Substatus flow:** `DrainingPrimaries` → `RemovingNodes` → `ShrinkingStatefulSet` → `AttachingReplicas` → `Verifying` → *(cleared)*
+**Substatus flow:** (`FailingOver`) → `DrainingPrimaries` → `RemovingNodes` → `ShrinkingStatefulSet` → `AttachingReplicas` → `Verifying` → *(cleared)*
 
-Note: `AttachingReplicas` only appears if the cluster has replicas configured.
+Note: `FailingOver` only appears when a kept shard's primary sits on an ordinal the StatefulSet shrink removes, and `AttachingReplicas` only if the cluster has replicas configured.
 
 ![Redkey Cluster Scaling Down Slow](./images/redkey-cluster-substatus-scalingdown-slow.png)
 
@@ -419,32 +422,36 @@ redis-cluster-ephemeral   cluster   3           0          true        true     
 
 These SubStatus have been defined:
 
-* **AddingExtraNode**: Robin scales the StatefulSet by 1 primary (+ replicas if configured), waits for the extra pods to be Ready, meets them into the cluster, and attaches extra replicas.
-* **DrainingNode**: Slots are being migrated from the current victim node (at the current partition ordinal) to the destination node (the extra primary on first iteration, or the previously recycled primary on subsequent iterations).
-* **RollingUpdate**: The drained node is being recreated via the StatefulSet partition mechanism. Once the new pod is Ready with the new image, it is met back into the cluster and dead nodes are cleaned up. If replicas are configured, they are also recycled and re-attached.
-* **MovingLastSlots**: Slots are moved from the extra primary back to node 0 (which was just recycled and is empty).
-* **RemovingExtraNode**: The extra node (and its replicas) are forgotten from the cluster, the StatefulSet is scaled back to its original size, and a cluster health check is performed.
+* **AddingExtraNode**: Robin scales the StatefulSet by 1 primary + `replicasPerPrimary` pods with the new spec, waits for them to be Ready and meets them into the cluster as empty primaries: the reserve that receives the first shard.
+* **SyncingReplicas**: the reserve pods replicate the primary of the shard being upgraded and complete a full synchronization.
+* **FailingOver**: a coordinated `CLUSTER FAILOVER` promotes a reserve pod, which now serves the shard, and Robin waits until the rest of the reserve are synced replicas of it.
+* **RollingUpdate**: the shard's previous pods are recreated with the new spec (or reset in place if they already run it). They become the reserve of the next shard.
+* **ReleasingExtraNodes**: once every shard runs the new spec, the shard served by the extra pods is handed over the same way, and the extra pods are reset and forgotten.
+* **RemovingExtraNode**: the StatefulSet is scaled back to its original size and a cluster health check is performed.
 
-When performing a Rolling N+1 upgrade, Robin iterates from the last partition to partition 0, applying **DrainingNode** and **RollingUpdate** to each partition in sequence.
+Robin repeats **SyncingReplicas**, **FailingOver** and **RollingUpdate** for each shard; `upgradingPartition` counts down the shards still to upgrade. No slot is migrated. See [Upgrade](operator-guide/upgrade.md#rolling-n1-upgrade) for details.
 
 Current partition can be shown using `kubectl get rkc -o wide`.
 
-![Redkey Cluster Upgrading Slow](./images/redkey-cluster-substatus-upgrading-slow.png)
+![Redkey Cluster Upgrading Rolling N+1](./images/redkey-cluster-substatus-upgrading-slow.png)
 
 This is an example of the Status and SubStatus changes when upgrading the sample Redkey Cluster:
 
 ```
-NAME                      MODE      PRIMARIES   REPLICAS   EPHEMERAL   PURGEKEYS   STORAGE   DELETEPVC   PHASE         STATUS      SUBSTATUS           PARTITION
+NAME                      MODE      PRIMARIES   REPLICAS   EPHEMERAL   PURGEKEYS   STORAGE   DELETEPVC   PHASE         STATUS      SUBSTATUS             PARTITION
 redis-cluster-ephemeral   cluster   3           0          true        false                 false       Ready         Ready
 redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading
 redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   AddingExtraNode
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   DrainingNode        2
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RollingUpdate       2
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   DrainingNode        1
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RollingUpdate       1
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   DrainingNode        0
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RollingUpdate       0
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   MovingLastSlots     0
-redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RemovingExtraNode   0
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   SyncingReplicas       2
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   FailingOver           2
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RollingUpdate         2
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   SyncingReplicas       1
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   FailingOver           1
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RollingUpdate         1
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   SyncingReplicas       0
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   FailingOver           0
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RollingUpdate         0
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   ReleasingExtraNodes   0
+redis-cluster-ephemeral   cluster   3           0          true        false                 false       Configuring   Upgrading   RemovingExtraNode     0
 redis-cluster-ephemeral   cluster   3           0          true        false                 false       Ready         Ready
 ```

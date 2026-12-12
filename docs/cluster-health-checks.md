@@ -17,15 +17,16 @@ Each reconciliation cycle produces a health report with the following checks:
 | **MembershipOK** | All expected pod IPs are known to the cluster, and no stale nodes remain |
 | **SlotsCoveredOK** | All 16384 hash slots are assigned to primaries |
 | **ReplicaSpreadOK** | Correct number of primaries and replicas; each primary has the expected replica count; no orphan or chained replicas |
+| **ReplicaLinksOK** | Every replica has its link to its primary up (`master_link_status:up`), so it holds a complete copy of its shard. `ReplicaSpreadOK` only checks that replicas are attached to the right primaries |
 | **BalancedOK** | Slot distribution across primaries is balanced (no node deviates >2% from ideal) |
 | **ClusterCheckOK** | `redis-cli --cluster check` reports no errors |
 
-The cluster is considered **Healthy** only when all five checks pass.
+The cluster is considered **Healthy** only when all six checks pass.
 
 These checks are surfaced on the `Redkey` as
 [status conditions](redkey-cluster-status.md#cluster-health-conditions) — the `Healthy` rollup plus
 one condition per check (`MembershipHealthy`, `SlotsCovered`, `SlotsBalanced`, `ReplicasBalanced`,
-`ClusterCheckPassing`). They form an **orthogonal health axis**: while Robin remediates, the cluster
+`ReplicasLinked`, `ClusterCheckPassing`). They form an **orthogonal health axis**: while Robin remediates, the cluster
 stays in the `Ready` status (surfaced as `Substatus = Remediating`) and `Phase`/`Status` are **not**
 downgraded — see [Phase, Status and Substatus](redkey-cluster-status.md#phase-status-and-substatus).
 
@@ -56,12 +57,19 @@ When the cluster is not healthy, Robin executes remediation steps in order, stop
 - Reassigns replicas using `CLUSTER REPLICATE` to achieve the desired topology (N replicas per primary, evenly distributed).
 - **Failover recovery**: When a primary pod is deleted and its replica is promoted by Redis Cluster auto-failover, the replacement pod joins as an empty primary. Robin detects the excess primary (0 slots, no importing/migrating state) and demotes it to a replica of the promoted primary, preserving topology without triggering a rebalance.
 
-### 4. Cluster Fix (`redis-cli --cluster fix`)
+### 4. Replica Link Remediation
+
+- Detects replicas whose link to their primary is down: they are listed as replicas of the right primary but hold no complete copy of the shard, so `Healthy` is `False` until they sync.
+- A replica that is **loading a full synchronization** is left alone.
+- A replica that follows an address its primary no longer has (its pod was recreated with the same node ID and another IP) never reconnects by itself, so Robin points it at its primary again with `CLUSTER REPLICATE`, which makes Redis read the primary's current address, as soon as it sees it.
+- Any other replica whose link stays down for 30 s is pointed at its primary again, at most once every 10 s: a primary that is restarting or loading a large dataset is unreachable for a while, and its replicas reconnect by themselves.
+
+### 5. Cluster Fix (`redis-cli --cluster fix`)
 
 - Runs `redis-cli --cluster fix` to resolve inconsistencies such as migrating slots or open slots.
 - Subject to configurable timeout (`clusterCommandTimeoutSeconds`, default 24s).
 
-### 5. Rebalance (`redis-cli --cluster rebalance`)
+### 6. Rebalance (`redis-cli --cluster rebalance`)
 
 - Runs `redis-cli --cluster rebalance --cluster-use-empty-masters` to redistribute slots evenly.
 - Subject to configurable timeout (`rebalanceTimeoutSeconds`, default 120s).

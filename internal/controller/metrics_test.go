@@ -125,7 +125,8 @@ func TestReconcile_RebuildsConditionMetricsWithoutActiveConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	series := gatherConditions(t, redkeyStatusConditions, key)
-	assert.Len(t, series, 9*3)
+	// Three lifecycle conditions and every health condition, each as a state set of three series.
+	assert.Len(t, series, (3+len(healthConditionTypes))*3)
 	assert.Equal(t, 1.0, series["Ready/true/ScaledToZero"])
 	assert.Equal(t, 1.0, series["Healthy/unknown/ScaledToZero"])
 	assert.Equal(t, 0.0, series["Healthy/false/ScaledToZero"])

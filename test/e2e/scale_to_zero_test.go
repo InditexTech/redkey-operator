@@ -106,6 +106,7 @@ var healthConditionTypes = []string{
 	redkeyv1beta1.ConditionSlotsCovered,
 	redkeyv1beta1.ConditionSlotsBalanced,
 	redkeyv1beta1.ConditionReplicasBalanced,
+	redkeyv1beta1.ConditionReplicasLinked,
 	redkeyv1beta1.ConditionClusterCheckPassing,
 }
 

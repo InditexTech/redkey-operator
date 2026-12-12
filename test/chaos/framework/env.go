@@ -7,6 +7,7 @@ package framework
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,9 @@ const (
 	EnvChaosSeed = "CHAOS_SEED"
 	// EnvChaosKeepNs, when truthy, preserves the namespace of a failed spec for post-mortem inspection.
 	EnvChaosKeepNs = "CHAOS_KEEP_NAMESPACE_ON_FAILED"
+	// EnvSoakDuration sets how long the soak specs of the clusters with replicas keep the cluster
+	// under load and disruption (a Go duration, e.g. 20m). A round in progress always finishes.
+	EnvSoakDuration = "CHAOS_SOAK_DURATION"
 	// EnvK6VUs sets the number of k6 virtual users generating load.
 	EnvK6VUs = "CHAOS_K6_VUS"
 	// EnvDisruptionInterval controls the base cadence (seconds) at which the background disruptor
@@ -39,6 +43,12 @@ const (
 	// migration that any pod deletion aborts, so the disruptor slows to this cadence to give Robin a
 	// window to finish balancing (and let the spec converge) while still exercising disruption.
 	EnvRebalanceDisruptionInterval = "CHAOS_DISRUPTION_REBALANCE_INTERVAL"
+	// EnvClientLimits sets what a spec does when the client probe saw more than its limits: "enforce"
+	// (the default) fails the spec, "warn" only logs it and "off" skips the check.
+	EnvClientLimits = "CHAOS_CLIENT_LIMITS"
+	// EnvClientLimitsFactor multiplies every client limit (a number greater than 0, e.g. 2), for a
+	// runner that is slower than the one the limits were calibrated on.
+	EnvClientLimitsFactor = "CHAOS_CLIENT_LIMITS_FACTOR"
 )
 
 // Default images and tunables.
@@ -53,6 +63,9 @@ const (
 	defaultK6Image = "localhost:5005/redkey-k6:dev"
 	// defaultK6VUs is the number of k6 virtual users used when CHAOS_K6_VUS is unset.
 	defaultK6VUs = 10
+	// defaultSoakDuration is how long the soak specs run when CHAOS_SOAK_DURATION is unset. It is long
+	// enough for a round of each kind (faults, scaling, replicas, upgrade) to run at least once.
+	defaultSoakDuration = 20 * time.Minute
 	// defaultIterations is the number of chaos iterations used when CHAOS_ITERATIONS is unset.
 	defaultIterations = 3
 	// defaultDisruptionInterval is the base cadence (seconds) of the background disruptor. It must
@@ -130,4 +143,36 @@ func GetRebalanceDisruptionInterval() time.Duration {
 		}
 	}
 	return time.Duration(defaultRebalanceDisruptionInterval) * time.Second
+}
+
+// GetSoakDuration returns how long the soak specs keep the cluster under load and disruption.
+func GetSoakDuration() time.Duration {
+	if v := os.Getenv(EnvSoakDuration); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultSoakDuration
+}
+
+// GetClientLimitsMode returns what a spec does when the client probe exceeded its limits.
+func GetClientLimitsMode() ClientLimitsMode {
+	switch ClientLimitsMode(strings.ToLower(os.Getenv(EnvClientLimits))) {
+	case LimitsWarn:
+		return LimitsWarn
+	case LimitsOff:
+		return LimitsOff
+	default:
+		return LimitsEnforce
+	}
+}
+
+// GetClientLimitsFactor returns the factor that multiplies every client limit.
+func GetClientLimitsFactor() float64 {
+	if v := os.Getenv(EnvClientLimitsFactor); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			return f
+		}
+	}
+	return 1
 }

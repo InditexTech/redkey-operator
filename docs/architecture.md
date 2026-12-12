@@ -130,8 +130,7 @@ spec:
 | `status` | Operational phase mirrored from the highest-sequence config |
 | `substatus` | Detailed sub-status (e.g. upgrading partition) |
 | `nodes` | Per-node status map (role, IP, replication status) |
-| `conditions` | Lifecycle: `Ready`, `ConfigPending`, `Error`; plus the aggregated [health conditions](redkey-cluster-status.md#cluster-health-conditions) (`Healthy`, `MembershipHealthy`, `SlotsCovered`, `SlotsBalanced`, `ReplicasBalanced`, `ClusterCheckPassing`) |
-
+| `conditions` | Lifecycle: `Ready`, `ConfigPending`, `Error`; plus the aggregated [health conditions](redkey-cluster-status.md#cluster-health-conditions) (`Healthy`, `MembershipHealthy`, `SlotsCovered`, `SlotsBalanced`, `ReplicasBalanced`, `ReplicasLinked`, `ClusterCheckPassing`) |
 ### RedkeyConfig
 
 `RedkeyConfig` is the communication channel between the Operator and Robin. Each instance represents a sequenced desired-state snapshot.
@@ -165,7 +164,7 @@ spec:
 | `status` | Cluster operational status (e.g. `Initializing`, `Ready`, `ScalingUp`) |
 | `substatus` | Detailed sub-status (scaling/upgrade step, or `Remediating`) and upgrading partition |
 | `nodes` | Per-node status map |
-| `conditions` | Data-plane [health conditions](redkey-cluster-status.md#cluster-health-conditions) written by Robin: `Healthy`, `MembershipHealthy`, `SlotsCovered`, `SlotsBalanced`, `ReplicasBalanced`, `ClusterCheckPassing` |
+| `conditions` | Data-plane [health conditions](redkey-cluster-status.md#cluster-health-conditions) written by Robin: `Healthy`, `MembershipHealthy`, `SlotsCovered`, `SlotsBalanced`, `ReplicasBalanced`, `ReplicasLinked`, `ClusterCheckPassing` |
 
 ---
 

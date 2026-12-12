@@ -346,6 +346,55 @@ var _ = Describe("Cluster Scaling", Ordered, Label("scaling"), func() {
 		})
 	})
 
+	// A scale-down keeps the lowest StatefulSet ordinals. Failovers can leave the primaries of the
+	// shards that stay on the ordinals the StatefulSet removes: Robin must move each of them to a
+	// surviving replica with a coordinated failover before shrinking, so no slot owner fails.
+	Context("Ephemeral cluster with replicas whose primaries sit on removed ordinals",
+		Label("scale-down-survivors"), func() {
+			const clusterName = "scale-down-survivors"
+			key := func() types.NamespacedName {
+				return types.NamespacedName{Name: clusterName, Namespace: clusterNs}
+			}
+
+			AfterAll(func() {
+				_ = framework.DeleteRedkey(ctx, k8sClient, clusterName, clusterNs)
+			})
+
+			It("creates a 3-primary/1-replica cluster and inserts data", func() {
+				createReplicatedCluster(ctx, clusterName, clusterNs, false, 1)
+			})
+
+			It("fails over the shards whose replicas sit on ordinals 4 and 5", func() {
+				t := shardTopology(ctx, clusterName, clusterNs, 3, 1)
+				for _, s := range t.Pods {
+					if s.Ordinal >= 4 && s.Myself.IsReplica() {
+						failoverReplica(clusterNs, s.Pod)
+					}
+				}
+				waitForHealthy(ctx, clusterName, clusterNs)
+				t = shardTopology(ctx, clusterName, clusterNs, 3, 1)
+				for _, ordinal := range []int{4, 5} {
+					pod, ok := t.Pod(fmt.Sprintf("%s-%d", clusterName, ordinal))
+					Expect(ok).To(BeTrue())
+					Expect(pod.IsSlotOwner()).To(BeTrue(), "%s should serve slots: %s", pod.Pod, t)
+				}
+			})
+
+			It("scales down 3→2 primaries without failing a slot owner and preserving data", func() {
+				probe := framework.StartFailProbe(k8sClient, clusterNs, clusterName, time.Second)
+				updateClusterTopology(ctx, key(), func(c *redkeyv1beta1.Redkey) {
+					c.Spec.Primaries = 2
+				})
+				waitForScaledCluster(ctx, clusterName, clusterNs, 4)
+				events := probe.Stop()
+
+				Expect(missingUpgradeKeys(ctx, clusterName, clusterNs)).To(BeEmpty())
+				expectRoleTopology(ctx, clusterName, clusterNs, 2, 1, nil)
+				Expect(events).To(BeEmpty(), "no slot owner may go down during a planned scale-down: %s",
+					framework.SummarizeFailEvents(events))
+			})
+		})
+
 	Context("Persistent cluster without replicas (normal rebalance)", func() {
 		const clusterName = "scale-persistent-noreplica"
 		key := func() types.NamespacedName {

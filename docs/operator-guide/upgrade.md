@@ -58,78 +58,146 @@ Used only for ephemeral clusters without replicas where data loss is acceptable 
 
 ### Rolling N+1 Upgrade
 
-Used for production clusters where data must be preserved. This strategy ensures zero downtime by maintaining slot ownership throughout the process.
-
-It uses a **pivot pattern**: slots always move to the *previously recycled* node (which already has the new image), not back and forth to the extra node. This means each slot is migrated exactly twice: once away from its original node, and once back to it (in the ending phase for node 0's slots).
+Used for production clusters where data must be preserved. It upgrades one **shard** (a primary
+that owns slots plus its replicas) at a time, **without migrating slots**: pods that already run
+the new template replicate the shard's primary and take it over with a coordinated failover, the
+procedure Redis documents for upgrading a Redis Cluster. Clusters without replicas use the same
+mechanism; the shard just gets a temporary replica during its step.
 
 **Substatus flow:**
 ```
-(default) → AddingExtraNode → DrainingNode ⟷ RollingUpdate → MovingLastSlots → RemovingExtraNode → Ready
+(default) → AddingExtraNode → [SyncingReplicas → FailingOver → RollingUpdate] × primaries → ReleasingExtraNodes → RemovingExtraNode → Ready
 ```
-
-**StatefulSet layout (with replicas):**
-For a cluster with 3 primaries and 1 replica/primary: pods 0–2 are primaries, pods 3–5 are replicas, pods 6–7 are the extra primary + extra replica.
 
 **Steps:**
 
-1. **Start**: If auth changed, apply `CONFIG SET requirepass` + `CONFIG SET masterauth` to all running nodes. Update ConfigMap + StatefulSet template (using **OnDelete** update strategy — no pods are recreated automatically). Scale StatefulSet up by 1 primary (+ replicas if configured). Extra pods get the new image and inherit the correct auth from the ConfigMap.
+1. **Start**: If auth changed, apply `CONFIG SET requirepass` + `CONFIG SET masterauth` to all
+   running nodes. Update the ConfigMap and the StatefulSet template (using the **OnDelete** update
+   strategy — no pod is recreated automatically) and scale the StatefulSet up by `1 +
+   replicasPerPrimary` **extra pods**, which get the new template.
+2. **AddingExtraNode**: Wait for the extra pods to be Ready, **reset stale extra pods** (see
+   [Retained PVCs of the extra nodes](#retained-pvcs-of-the-extra-nodes)) and meet them into the
+   cluster as empty primaries. They are the **reserve** that receives the first shard.
+3. For each shard, the one whose lowest ordinal is highest first (primaries `P-1 .. 0` on a
+   cluster that has never failed over), Robin records the step (see [Resuming an
+   upgrade](#resuming-an-upgrade)) and:
+   - **SyncingReplicas**: attaches every reserve pod as a replica of the shard's current primary
+     (`CLUSTER REPLICATE`) and waits until all of them finished their full synchronization. The
+     shard keeps its own replicas meanwhile, so it never has less protection than before.
+   - **FailingOver**: runs a coordinated `CLUSTER FAILOVER` on the reserve pod with the lowest
+     ordinal. Redis pauses the primary's clients, waits until the reserve pod has processed the
+     whole replication stream and only then promotes it, so no acknowledged write is lost. Robin
+     then waits until the new primary has `replicasPerPrimary` synced replicas among the reserve.
+   - **RollingUpdate**: the shard's previous pods hold no data of their own any more. Pods still
+     running the previous template are deleted (persistent pods are reset to a pristine empty
+     primary first, so they do not reload stale keys) and recreated with the new template; pods
+     already on the new template (for instance recreated by a node drain) are reset in place.
+     Once they are back as empty primaries they become the reserve of the next shard.
+4. **ReleasingExtraNodes**: when no shard runs the previous template, the shard served by the
+   extra pods is handed over the same way to the last reserve, and the extra pods are reset and
+   forgotten.
+5. **RemovingExtraNode**: Check that no extra pod serves slots, restore the **RollingUpdate**
+   strategy with partition=0 and scale the StatefulSet back to its original size. Wait for the
+   extra pods to terminate, heal the membership, run `CLUSTER CHECK` and ensure every primary has
+   `replicasPerPrimary` replicas (by role, not by ordinal). Set status to Ready and delete the
+   upgrade record.
 
-2. **ScalingUp**: Wait for extra pods to be Ready. **Reset stale extra pods** (see [Retained PVCs of the extra nodes](#retained-pvcs-of-the-extra-nodes)). Meet all nodes into the cluster via `CLUSTER MEET`. If replicas configured: run `CLUSTER REPLICATE` on extra replica(s) to attach them to the extra primary. Set initial partition = (primaries - 1).
+Every shard is handed over once, plus the shard on the extra pods at the end: `primaries + 1`
+coordinated failovers, each preceded by `1 + replicasPerPrimary` full synchronizations of the
+shard. The slot ranges of the shards do not change.
 
-3. **Resharding** (per partition, from last to first):
-   - **Verify pivot replica** — ensure the extra primary still has its replica attached (safeguard for replica placement drift; Redkey disables Redis auto-migration via `cluster-allow-replica-migration no`). If missing, re-attach via `CLUSTER MEET` + `CLUSTER REPLICATE`
-   - Run `redis-cli --cluster fix` to resolve any open/stuck slots from a previous partial reshard
-   - Determine destination: first iteration → extra primary (ordinal = primaries + primaries×replicas); subsequent iterations → partition+1 (previously recycled primary)
-   - Migrate all slots from the current victim (partition ordinal) to the destination via `redis-cli --cluster reshard`
-   - Verify source has 0 slots
-   - If replicas configured: `CLUSTER FORGET` all replicas of the victim from all cluster members
+**Client impact.** Each failover pauses writes on its shard until the promoted pod has caught up
+(bounded by the manual failover timeout, a few seconds at most) and moves the shard's slots to
+another pod: cluster-aware clients get `MOVED` redirections and refresh their slot map. There are
+no `ASK` or `TRYAGAIN` redirections, since no slot is migrated.
 
-4. **RollingUpdate** (per partition):
-   - **Delete only the drained primary pod** — OnDelete strategy means the StatefulSet recreates it with the new image. No other pods are affected.
-   - Wait for the pod to be recreated with the new image and become Ready
-   - Meet the recycled pod back into the cluster (using the extra primary as seed)
-   - `CLUSTER FORGET` all nodes in FAIL state (dead nodes from previous recycles cause reshard timeouts if not cleaned)
-   - If replicas configured: **delete only the replica pods of this specific drained primary** (not replicas of other primaries). Wait for each replica to be recreated, meet it, and run `CLUSTER REPLICATE` to attach it to the recycled primary. Replicas of primaries that still hold slots are **never touched**, preserving HA throughout the entire process.
-   - **Verify pivot replica** — re-check that the extra primary's replica was not auto-migrated after the replica recycle disruption
-   - Advance to next partition (partition - 1) or proceed to Ending
+### Roles and StatefulSet ordinals
 
-5. **Ending**: Migrate all remaining slots from the extra node back to node 0 (which was just recycled and is empty). Run `redis-cli --cluster fix` before reshard. `CLUSTER FORGET` the extra node (and its replicas) from all cluster members. On persistent clusters, reset the extra pods to pristine empty masters so the PVCs retained after the scale-down hold a clean state.
+The upgrade does not assume which ordinal holds which role. Failovers (for instance a node drain
+that evicts a primary), scale-ups (a new primary lands on a high ordinal) and pods recreated during
+the upgrade all change which pod serves each shard; Robin reads the roles from the live topology
+on every step. Ordinals only identify pods and decide the order of the walk. Robin does not
+restore a canonical layout either before or after the upgrade: the primary of each shard ends on
+the lowest ordinal of the group of pods that received it.
 
-6. **ScalingDown**: Scale StatefulSet back to original size. Restore **RollingUpdate** strategy with partition=0 (normal operating mode). Run `CLUSTER CHECK` to verify health. If replicas configured: **rebalance replicas** — force the correct primary→replica mapping for all primaries via `CLUSTER REPLICATE` to fix any drift caused by Redis auto-migration during the upgrade. Set status to Ready.
+**Robin 0.2.2 and earlier** chose the node to drain, its replicas and the reshard destination by
+ordinal. An upgrade after a failover, or after scaling up primaries with replicas, recycled pods
+that held a shard's data and stalled
+([redkey-robin#92](https://github.com/InditexTech/redkey-robin/issues/92)). With those versions,
+before changing the Redkey check the role of every primary ordinal and run a coordinated failover
+on any that reports `slave`:
+
+```bash
+# For each primary ordinal p in 0..primaries-1
+kubectl exec -n <namespace> <cluster>-<p> -c redis -- redis-cli role | head -1
+# If it prints "slave", promote it back and check that it prints "master"
+kubectl exec -n <namespace> <cluster>-<p> -c redis -- redis-cli cluster failover
+```
+
+This works when the pod replicates one of its own replica ordinals, which is the case after a
+single failover. Add `-a <password>` to `redis-cli` on clusters with authentication. A cluster
+whose primaries were scaled up with replicas cannot be fixed this way: upgrade Robin first.
+
+### Resuming an upgrade
+
+Robin records each step in the ConfigMap `<cluster>-upgrade-state` (owned by the `Redkey`) before
+acting on it: the configuration being applied, the phase, the step and the **ordinals** of the
+pods the shard moves from and to. On every reconcile Robin re-reads the live topology and finds,
+within those pods, which one serves the shard and which ones replicate it. Every action is
+idempotent, so the upgrade resumes the same step when Robin restarts, when a pod is recreated, or
+when a failover happens in the middle:
+
+| If… | Robin… |
+|---|---|
+| Robin restarts during a synchronization | waits for the synchronization, which goes on inside Redis, and continues. |
+| Robin restarts after the failover | finds the shard already on the reserve and continues. |
+| The shard's primary is deleted during the synchronization | waits for Redis to promote a synced replica (a pod that has not finished its first synchronization cannot be promoted), re-attaches the reserve to it and continues. |
+| The promoted pod is deleted right after the failover | lets Redis hand the shard back to a synced replica, possibly one of the previous pods, and repeats the failover. |
+| A reserve pod is recreated during the synchronization | attaches it again. |
+| A pod of a shard not reached yet is recreated | attaches it back as a replica of its shard before the shard's step. |
+| Robin restarts while recycling | recycles only the pods that still run the previous template. |
+
+The record is deleted when the upgrade finishes; do not delete it by hand during an upgrade. A
+record that belongs to another configuration is discarded. Without a record, Robin starts a new
+step from the live topology, unless a shard has more replicas than `replicasPerPrimary` (a
+transfer was interrupted): then it stops and logs why instead of guessing.
+
+**Do not change `robin.image` while an upgrade is in progress.** This Robin version does not
+resume an upgrade started by Robin 0.2.x (substatus `DrainingNode`, `MovingLastSlots`, or
+`RollingUpdate` without an upgrade record): it stops without touching the cluster and logs that
+the previous Robin image must finish it first.
 
 ## Data safety and HA guarantees
 
-The Rolling N+1 flow includes several safeguards so that the cluster never loses slot
-coverage or stale-reads during the upgrade:
-
-- **Replica sync wait** — after attaching a replica with `CLUSTER REPLICATE` (the pivot
-  replica and recycled replicas), Robin waits until the replica reports
-  `master_link_status:up` (via `INFO replication`) before relying on it for HA. A replica
-  that has not finished its initial sync cannot safely cover for its primary.
-- **Per-iteration cluster check** — before advancing to the next partition, Robin runs a
-  `CLUSTER CHECK`. If the check reports any error (open slots, coverage gaps), the
-  reconcile waits and retries instead of advancing, preventing the upgrade from running
-  ahead of an inconsistent topology.
-- **Flush + persist on persistent clusters** — for non-ephemeral clusters, before a
-  drained node's pod is deleted Robin resets it to a pristine empty master: `FLUSHALL`
-  (if it is still a master), `CLUSTER RESET HARD` (new node ID, no slots, no known peers,
-  rewritten `nodes.conf`), a second `FLUSHALL` and a synchronous `SAVE`. The drained node no
-  longer owns any slots, so its keys are stale. A drained primary is often a replica by then
-  (Redis demotes a primary drained to zero slots into a replica of the node that received
-  all of them, even with `cluster-allow-replica-migration no`); resetting a replica empties
-  its dataset in memory only, so the second `FLUSHALL` is what records the empty dataset in
-  the AOF. Without it the restarted pod would reload the stale keys and claim their slots.
-  Ephemeral clusters skip this step since they have no persistent volumes.
+- **Synced before relied upon** — a reserve pod takes part in a failover only once it reports
+  `master_link_status:up` and no synchronization in progress, and the previous pods of a shard
+  are recycled only once the new primary has `replicasPerPrimary` synced replicas.
+- **Coordinated failovers only** — planned transfers never use `FORCE` nor `TAKEOVER`. When Robin
+  has to promote a replica of a dead primary (membership healing), it only considers replicas that
+  finished their full synchronization and picks the one with the highest replication offset.
+- **Never destroy a node that serves slots** — right before resetting or deleting a pod, Robin
+  re-reads its own view and refuses if it owns slots, and before scaling down it checks that no
+  extra pod serves slots.
+- **Flush + persist on persistent clusters** — a pod is reset to a pristine empty primary before
+  it is deleted: `FLUSHALL` (if it is still a primary), `CLUSTER RESET HARD` (new node ID, no
+  slots, no known peers, rewritten `nodes.conf`), a second `FLUSHALL` (resetting a replica empties
+  its dataset in memory only, so this is what records the empty dataset in the AOF) and a
+  synchronous `SAVE`. Without it the restarted pod would reload stale keys and claim their slots.
+  Ephemeral clusters skip it since they have no persistent volumes.
+- **Remaining risk** — writes acknowledged by a primary that dies abruptly (OOM kill, node
+  failure) before replicating them are lost, as in any Redis deployment; the transfer itself adds
+  no such window for the data the shard already holds. An OOM-killed reserve pod stops the step:
+  Robin logs that the new template may lack memory for the shard.
 
 ## Retained PVCs of the extra nodes
 
 With both `deletePVC: false` and `deletePVCOnScaleDown: false` (the defaults), the PVCs
 of the extra ordinals are retained when the
 StatefulSet is scaled back down at the end of an upgrade, and the next upgrade re-creates the
-extra pods on those same volumes. The extra primary ends every upgrade demoted to a replica of
-node 0 (its slots all moved back to the empty node 0), and Redis persists that identity in
-`nodes.conf`. Integrated as is, the remounted extra node would rejoin as a replica instead of the
-empty primary the upgrade needs, and the upgrade would never progress.
+extra pods on those same volumes. The extra pods can keep a cluster identity in `nodes.conf` (for
+instance a replica of a regular pod if a previous upgrade was interrupted). Integrated as is, a
+remounted extra pod would rejoin with that identity instead of as the empty primary the upgrade
+needs.
 
 Robin guarantees a clean slate for the extra nodes at two points:
 
@@ -139,8 +207,9 @@ Robin guarantees a clean slate for the extra nodes at two points:
   cluster-wide. If the extra primary needs a reset, the extra replicas are reset too. An extra
   primary that is already a member but is a replica (a cluster stuck by a Robin version without
   this safeguard) is reset as well, so such clusters recover automatically.
-- **Ending** (best effort): once the extra nodes are forgotten, Robin resets them so the retained
-  PVCs already hold a clean state for the next upgrade.
+- **ReleasingExtraNodes and RemovingExtraNode** (best effort): once the extra nodes no longer
+  serve the shard, and again right before the scale-down, Robin resets them so the retained PVCs
+  already hold a clean state for the next upgrade.
 
 Pods that are cluster members are never reset, which keeps this step idempotent across reconcile
 retries. The same safeguard applies to a regular [scale-up](scaling.md) that re-creates ordinals
@@ -166,8 +235,7 @@ StatefulSet's `status.updateRevision`:
 
 - If the pod's revision **differs** from the StatefulSet's update revision, the pod still
   runs the old template and must be recycled.
-- If they **match**, the pod has already been recycled and is left untouched (re-deleting
-  an already-recycled, slot-owning pod would orphan its slots and stall the upgrade).
+- If they **match**, the pod is not deleted again: if it holds state it is reset in place.
 
 Because the `controller-revision-hash` is computed by Kubernetes from the **entire** pod
 template, this covers every template-affecting field — not just the image — and is robust
@@ -181,11 +249,12 @@ During upgrade, the `RedkeyConfig` status tracks progress:
 status:
   status: Upgrading
   substatus:
-    status: DrainingNode  # Current phase
-    upgradingPartition: 1      # Which primary is being upgraded (counts down to 0)
+    status: SyncingReplicas  # Current phase
+    upgradingPartition: 1    # Shards still to upgrade after the current one (counts down to 0)
 ```
 
-Robin logs all state transitions with structured fields including partition number, slot counts, and node IDs.
+The step in progress, with the source and destination pods, is in the `<cluster>-upgrade-state`
+ConfigMap. Robin logs every step and action with the pods involved, and the reason when it waits.
 
 ## Topology Support
 
@@ -199,8 +268,8 @@ Robin logs all state transitions with structured fields including partition numb
 
 ## Error Handling
 
-- Each substatus is idempotent — if Robin restarts mid-upgrade, it resumes from the last recorded substatus
-- Reshard failures trigger a retry on the next reconcile interval
+- Every step is recorded before it acts and every action is idempotent — if Robin restarts mid-upgrade, it resumes the recorded step (see [Resuming an upgrade](#resuming-an-upgrade))
+- Failed actions (a failover that does not complete, an unreachable pod) are retried on the next reconcile interval
 - If a pod fails to become Ready, Robin waits and retries indefinitely
 - `CLUSTER CHECK` at the end validates the cluster is healthy before marking Ready
 

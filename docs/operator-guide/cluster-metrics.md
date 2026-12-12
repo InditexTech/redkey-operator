@@ -322,7 +322,7 @@ The following health-related gauges are exported:
 > The same underlying health report is also surfaced as
 > [status conditions](../redkey-cluster-status.md#cluster-health-conditions) on the `Redkey`
 > (`Healthy`, `MembershipHealthy`, `SlotsCovered`, `SlotsBalanced`, `ReplicasBalanced`,
-> `ClusterCheckPassing`), so you can gate on health with `kubectl wait --for=condition=Healthy` in
+> `ReplicasLinked`, `ClusterCheckPassing`), so you can gate on health with `kubectl wait --for=condition=Healthy` in
 > addition to scraping these metrics.
 
 **Example:**

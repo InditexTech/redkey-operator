@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL, S.A. (INDITEX, S.A.)
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package chaos
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	redkeyv1beta1 "github.com/inditextech/redkey-operator/api/v1beta1"
+	"github.com/inditextech/redkey-operator/test/chaos/framework"
+	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
+)
+
+// The Rolling N+1 upgrade moves one shard at a time to a reserve of pods that already run the new
+// template, and resumes from a record in a ConfigMap. The E2E suite covers a primary deleted during
+// the transfer and Robin restarted while the reserve syncs and while the old pods are recycled; these
+// specs add what it does not: the reserve itself lost while it synchronizes, and Robin restarted in
+// the final handover of the shard served by the extra pods. After each one the upgrade must finish
+// without going back, keep every control key and slot range, and leave no record behind.
+
+// upgradeImage returns the image the upgrade specs move the cluster to.
+func upgradeImage() string {
+	if image := os.Getenv("REDIS_IMAGE_UPGRADE"); image != "" {
+		return image
+	}
+	return "redis:8.10-alpine"
+}
+
+// startUpgrade changes the Redis image and returns the sequence of the config that applies it, with
+// a recorder of the status changes.
+func (fx *replicatedFixture) startUpgrade() (int, *e2e.UpgradeRecorder) {
+	configs, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
+	Expect(err).NotTo(HaveOccurred())
+	previous := 0
+	for i := range configs {
+		previous = max(previous, configs[i].Spec.Sequence)
+	}
+
+	recorder := e2e.StartUpgradeRecorder(k8sClient, fx.ns(), clusterName, 250*time.Millisecond)
+	By(fmt.Sprintf("updating the Redis image to %s", upgradeImage()))
+	Expect(framework.UpdateRedkey(ctx, k8sClient, fx.ns(), clusterName, func(c *redkeyv1beta1.Redkey) {
+		c.Spec.Image = upgradeImage()
+	})).To(Succeed())
+
+	var sequence int
+	Eventually(func() int {
+		configs, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
+		if err != nil || len(configs) == 0 {
+			return previous
+		}
+		sequence = configs[len(configs)-1].Spec.Sequence
+		return sequence
+	}, time.Minute, time.Second).Should(BeNumerically(">", previous), "the operator did not create the upgrade config")
+	return sequence, recorder
+}
+
+// expectUpgradeNeverWentBack requires that, while the upgrade of the given config worked on shards,
+// the partition (the shards still to upgrade) never increased and the extra pods were added only
+// before the first shard.
+func expectUpgradeNeverWentBack(steps []e2e.UpgradeStep, sequence int) {
+	last := -1
+	shardStarted := false
+	for _, s := range steps {
+		GinkgoWriter.Printf("Upgrade step: %s\n", s)
+		if s.Sequence != sequence || s.Status != redkeyv1beta1.ClusterStatusUpgrading {
+			continue
+		}
+		if s.Substatus == redkeyv1beta1.SubstatusUpgradeScalingUp {
+			Expect(shardStarted).To(BeFalse(), "the upgrade added the extra pods again at %s", s)
+		}
+		switch s.Substatus {
+		case redkeyv1beta1.SubstatusUpgradeSyncingReplicas, redkeyv1beta1.SubstatusFailingOver,
+			redkeyv1beta1.SubstatusUpgradeRollingUpdate:
+			shardStarted = true
+			if last >= 0 {
+				Expect(s.Partition).To(BeNumerically("<=", last), "the upgrade went back at %s", s)
+			}
+			last = s.Partition
+		}
+	}
+	Expect(shardStarted).To(BeTrue(), "no shard step was recorded")
+}
+
+// expectUpgradeDone requires that the upgrade left no record behind.
+func (fx *replicatedFixture) expectUpgradeDone() {
+	By("verifying the upgrade left no record behind")
+	Eventually(func(g Gomega) {
+		record, err := e2e.GetUpgradeRecord(ctx, k8sClient, fx.ns(), clusterName)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(record).To(BeNil(), "the upgrade record must be deleted when the upgrade finishes")
+	}, 2*time.Minute, 2*time.Second).Should(Succeed())
+}
+
+var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 replica)",
+	Label("chaos", "replicated", "upgrade"), func() {
+		var fx *replicatedFixture
+
+		AfterEach(func() { fx.teardown() })
+
+		It("finishes when a reserve pod is deleted while it synchronizes (ephemeral)", func() {
+			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-up-%d", GinkgoParallelProcess()),
+				framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false))
+			fx.startLoad()
+			const regularTotal = 6
+			start := time.Now()
+			sequence, recorder := fx.startUpgrade()
+
+			By("waiting for a reserve pod to synchronize")
+			var reserve string
+			Eventually(func() bool {
+				if fx.activeSubstatus() != redkeyv1beta1.SubstatusUpgradeSyncingReplicas {
+					return false
+				}
+				t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
+				if err != nil {
+					return false
+				}
+				for _, s := range t.Pods {
+					if s.Ordinal >= regularTotal && s.Myself.IsReplica() && !s.MasterLinkUp {
+						reserve = s.Pod
+						return true
+					}
+				}
+				return false
+			}, 10*time.Minute, 300*time.Millisecond).Should(BeTrue(), "no reserve pod was seen synchronizing")
+
+			By(fmt.Sprintf("deleting the reserve pod %s", reserve))
+			uid, err := framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), reserve)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), reserve, uid, podReplaceBudget)).To(Succeed())
+
+			fx.waitRecovered("the upgrade with a reserve pod deleted while it synchronized")
+			expectUpgradeNeverWentBack(recorder.Stop(), sequence)
+			fx.expectUpgradeDone()
+			fx.checkProbe("upgrade with a reserve pod deleted", start, time.Now(), framework.LimitsReplicaFault, 1)
+			fx.finish()
+		})
+
+		It("finishes when Robin restarts during the final handover of the extra pods (persistent)", func() {
+			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-upp-%d", GinkgoParallelProcess()),
+				framework.ReplicatedClusterOptions(clusterName, "", 3, 1, true))
+			fx.startLoad()
+			start := time.Now()
+			sequence, recorder := fx.startUpgrade()
+
+			fx.waitForSubstatus("the final handover of the extra pods", 300*time.Millisecond, func(s string) bool {
+				return s == redkeyv1beta1.SubstatusUpgradeReleasingExtraNodes
+			})
+			before, err := e2e.GetUpgradeRecord(ctx, k8sClient, fx.ns(), clusterName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(before).NotTo(BeNil(), "Robin has not recorded the final step")
+			GinkgoWriter.Printf("Upgrade record before the restart: %s\n", before)
+
+			fx.restartRobin()
+			after, err := e2e.GetUpgradeRecord(ctx, k8sClient, fx.ns(), clusterName)
+			Expect(err).NotTo(HaveOccurred())
+			GinkgoWriter.Printf("Upgrade record after the restart: %v\n", after)
+			if after != nil {
+				Expect(after.ConfigUID).To(Equal(before.ConfigUID), "the record must still belong to the same upgrade")
+				Expect(after.Final).To(BeTrue(), "the restarted Robin must resume the final step, not an earlier one")
+			}
+
+			fx.waitRecovered("the upgrade with Robin restarted in the final handover")
+			expectUpgradeNeverWentBack(recorder.Stop(), sequence)
+			fx.expectUpgradeDone()
+			fx.checkProbe("upgrade with Robin restarted", start, time.Now(), framework.LimitsReplicaFault, 1)
+			fx.finish()
+		})
+	})

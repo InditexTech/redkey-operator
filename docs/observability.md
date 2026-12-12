@@ -357,7 +357,7 @@ redkey_status_condition{namespace="example",name="cache",condition="Healthy",sta
 - When a condition changes status or reason, or disappears, its previous series are removed; when the
   operator observes the deletion of a Redkey, all its series are removed. After an operator restart
   the series are rebuilt as each Redkey is reconciled.
-- Cardinality: three series per condition (nine conditions today) per Redkey and per operator scrape
+- Cardinality: three series per condition (ten conditions today) per Redkey and per operator scrape
   target, plus historical series each time a reason changes.
 
 The conditions and their reasons are described in

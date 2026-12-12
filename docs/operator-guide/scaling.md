@@ -63,9 +63,17 @@ including any background rebalancing Robin performs afterwards — is tracked se
 
 ## Node ordinals and roles
 
-Robin keeps the **lowest StatefulSet ordinals as primaries** and the higher ordinals as
-replicas. This aligns with how Kubernetes scales a StatefulSet (it always removes the
+Robin creates the cluster with the **lowest StatefulSet ordinals as primaries** and the higher
+ordinals as replicas (the replicas of primary `p` at ordinals `primaries + p*replicasPerPrimary`
+onwards). This aligns with how Kubernetes scales a StatefulSet (it always removes the
 highest ordinals first), so scale-down naturally drops replica/extra pods last.
+
+A failover (for example a node drain that evicts a primary pod) promotes a replica, and the
+roles stay swapped while the cluster is `Ready`: a low ordinal can be a replica and a higher
+one a primary. A scale-up that adds primaries also places them on high ordinals. Scaling and the
+[Rolling N+1 upgrade](upgrade.md#roles-and-statefulset-ordinals) classify nodes by their actual
+role; a scale-down additionally keeps every surviving shard on the ordinals the StatefulSet keeps
+(see below).
 
 During a scale-up, Robin uses topology-aware classification to assign roles:
 
@@ -130,19 +138,31 @@ clusters except those eligible for [fast scaling](#fast-scaling-data-purged).
 
 ### Scale down flow
 
-1. **Drain the outgoing primaries** ⚠️ *(`TRYAGAIN` window)*. Robin runs a weighted
-   rebalance giving the surviving primaries weight `1` and the primaries to be removed
-   weight `0`, moving all their slots away. Transient errors are retried with backoff.
-   Robin confirms the drained primaries hold **0 slots** before proceeding.
-2. **Remove topology — replicas first.** Replicas of the removed nodes are removed before
-   their primaries to avoid spurious failovers. Each removal is propagated to every
-   surviving node with `CLUSTER FORGET`, and each removed node is shut down cleanly with
+The StatefulSet shrink deletes the highest ordinals, so only the pods with an ordinal below the
+new total survive. Robin keeps the shards whose primary survives first, then the shards with a
+surviving replica (lowest ordinals first), and drains the others.
+
+1. **Move kept shards onto surviving pods** (substatus `FailingOver`). When a kept shard's
+   primary sits on an ordinal the shrink deletes, Robin promotes its surviving replica with a
+   coordinated `CLUSTER FAILOVER` (no data moves; a short write pause and `MOVED` redirections on
+   that shard). Without this, the shrink would delete a serving primary and the cluster would
+   depend on Redis' automatic failover, with errors until it completes.
+2. **Drain the outgoing primaries** ⚠️ *(`TRYAGAIN` window)*. Robin runs a weighted
+   rebalance giving the kept primaries weight `1` and every other primary weight `0`, moving
+   all the slots of the dropped shards away. Transient errors are retried with backoff.
+   Robin confirms the drained primaries hold **0 slots** before proceeding. With Redis 8.4+ on
+   every node, `redis-cli` moves the slots with atomic slot migration: the task runs inside Redis,
+   so it completes even if Robin restarts, and a retry only proceeds once it finished.
+3. **Remove topology — replicas first.** Only the pods the shrink deletes are removed;
+   replicas go before primaries to avoid spurious failovers. Each removal is propagated to
+   every surviving node with `CLUSTER FORGET`, and each removed node is shut down cleanly with
    `SHUTDOWN SAVE`.
-3. **Shrink the StatefulSet.** With the cluster no longer referencing the surplus pods,
+4. **Shrink the StatefulSet.** With the cluster no longer referencing the surplus pods,
    Robin reduces the StatefulSet replica count. Because the nodes were already forgotten
    and shut down, the cluster does not wait on `cluster-node-timeout`.
-4. **Re-attach replicas** (if `replicasPerPrimary > 0`) and validate the cluster is
-   healthy before returning to `Ready`.
+5. **Re-attach replicas** (if `replicasPerPrimary > 0`): every surviving pod that does not serve
+   a kept shard becomes a replica, keeping the replicas that already follow a kept primary.
+   Then Robin validates the cluster is healthy before returning to `Ready`.
 
 ## Fast scaling (data purged)
 
@@ -327,7 +347,7 @@ status:
       status: Unknown
       reason: ScaledToZero
       message: Data-plane health checks are not applicable while the Redkey is scaled to zero
-    # MembershipHealthy, SlotsCovered, SlotsBalanced, ReplicasBalanced and ClusterCheckPassing:
+    # MembershipHealthy, SlotsCovered, SlotsBalanced, ReplicasBalanced, ReplicasLinked and ClusterCheckPassing:
     # same as Healthy
 ```
 

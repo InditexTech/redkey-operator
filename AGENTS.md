@@ -267,9 +267,9 @@ The upgrade lifecycle is split between the operator and Robin. Understanding the
 Robin owns the entire upgrade execution:
 - Strategy selection: Fast vs Rolling N+1
 - StatefulSet manipulation (scale, template updates with OnDelete strategy, manual pod deletion)
-- Redis cluster commands (`CLUSTER MEET`, `CLUSTER REPLICATE`, `CLUSTER FORGET`, `--cluster reshard`, `--cluster fix`)
-- Status/substatus updates on the `RedkeyConfig`
-- **HA preservation**: Only drained primaries (0 slots) and their specific replicas are recycled. Replicas of active primaries are never touched.
+- Redis cluster commands (`CLUSTER MEET`, `CLUSTER REPLICATE`, coordinated `CLUSTER FAILOVER`, `CLUSTER FORGET`); the Rolling N+1 upgrade moves each shard by replication and failover, without migrating slots
+- Status/substatus updates on the `RedkeyConfig`, and the step record in the `<cluster>-upgrade-state` ConfigMap
+- **HA preservation**: a shard's previous pods are recycled only once the pods that took it over are synced replicas of its new primary. Roles always come from the live topology, never from ordinals.
 
 ### Key CRD Constants for Upgrade (defined in `api/v1beta1/`)
 
@@ -279,11 +279,17 @@ Robin owns the entire upgrade execution:
 // Everything else → Rolling N+1
 
 // Substatus flow — Rolling N+1:
-SubstatusUpgradeScalingUp     = "AddingExtraNode"
-SubstatusUpgradeResharding    = "DrainingNode"
-SubstatusUpgradeRollingUpdate = "RollingUpdate"
-SubstatusUpgradeEnding        = "MovingLastSlots"
-SubstatusUpgradeScalingDown   = "RemovingExtraNode"
+// AddingExtraNode → [SyncingReplicas → FailingOver → RollingUpdate] × P → ReleasingExtraNodes → RemovingExtraNode
+SubstatusUpgradeScalingUp           = "AddingExtraNode"
+SubstatusUpgradeSyncingReplicas     = "SyncingReplicas"
+SubstatusFailingOver                = "FailingOver" // shared with scale-down
+SubstatusUpgradeRollingUpdate       = "RollingUpdate"
+SubstatusUpgradeReleasingExtraNodes = "ReleasingExtraNodes"
+SubstatusUpgradeScalingDown         = "RemovingExtraNode"
+
+// Legacy, written only by Robin 0.2.x (slot-migration upgrade):
+SubstatusUpgradeResharding = "DrainingNode"
+SubstatusUpgradeEnding     = "MovingLastSlots"
 
 // Substatus flow — Fast Upgrade:
 SubstatusFastUpgrading     = "FastUpgrading"
@@ -330,7 +336,7 @@ E2E tests require:
 
 ### Documentation
 
-Upgrade docs live in `docs/operator-guide/upgrade.md` and `docs/redkey-cluster-status.md`. These document the Rolling N+1 pivot pattern, substatus flow, and topology support matrix. Keep them in sync when modifying the upgrade flow.
+Upgrade docs live in `docs/operator-guide/upgrade.md` and `docs/redkey-cluster-status.md`. These document the shard-by-shard Rolling N+1 flow, the step record, the substatus flow, and the topology support matrix. Keep them in sync when modifying the upgrade flow.
 
 ### Auth Hot-Reload Across Repos
 

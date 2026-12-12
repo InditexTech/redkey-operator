@@ -28,6 +28,28 @@ protected-mode no
 appendonly no
 save ""`
 
+// Redis configuration of the clusters with replicas. The k6 load writes keys with a TTL and the
+// control data written by the specs has none, so volatile-lru evicts the load and never the control
+// keys: the specs can require every control key to survive a fault. The memory limit leaves room for
+// the copy-on-write of a full synchronization under load. enable-debug-command lets the specs hold an
+// atomic slot migration in progress (DEBUG ASM-FAILPOINT) to cut Robin off in the middle of it.
+const (
+	replicatedRedisConfig = `maxmemory 200mb
+maxmemory-policy volatile-lru
+protected-mode no
+enable-debug-command yes
+appendonly no
+save ""`
+	replicatedPersistentRedisConfig = `maxmemory 200mb
+maxmemory-policy volatile-lru
+protected-mode no
+enable-debug-command yes
+appendonly yes
+appendfsync everysec`
+	// replicatedStorage is the PVC size of the persistent clusters with replicas.
+	replicatedStorage = "1Gi"
+)
+
 // ClusterOptions configures a Redkey for chaos testing.
 type ClusterOptions struct {
 	Name                 string
@@ -35,6 +57,17 @@ type ClusterOptions struct {
 	Primaries            int32
 	ReplicasPerPrimary   int32
 	PurgeKeysOnRebalance bool
+
+	// Persistent makes the cluster non-ephemeral, with a PVC per node.
+	Persistent bool
+	// Config overrides the Redis configuration (defaultRedisConfig when empty).
+	Config string
+	// RedisResources overrides the Redis container resources (defaultRedisResources when nil).
+	RedisResources *corev1.ResourceRequirements
+	// Pdb configures the PodDisruptionBudget.
+	Pdb redkeyv1beta1.Pdb
+	// StatefulSetOverride is applied to the Redis StatefulSet.
+	StatefulSetOverride *redkeyv1beta1.PartialStatefulSet
 }
 
 // DefaultClusterOptions returns chaos-tuned, ephemeral cluster options.
@@ -48,9 +81,35 @@ func DefaultClusterOptions(name, namespace string, primaries int32, purgeKeysOnR
 	}
 }
 
-// BuildRedkey builds an ephemeral Redkey object from the options.
+// ReplicatedClusterOptions returns options for a cluster with replicasPerPrimary replicas per
+// primary, ephemeral or persistent (AOF on a PVC per node), tuned so that control keys survive the
+// k6 load (see replicatedRedisConfig). Keys are never purged on rebalance.
+func ReplicatedClusterOptions(
+	name, namespace string, primaries, replicasPerPrimary int32, persistent bool,
+) ClusterOptions {
+	opts := DefaultClusterOptions(name, namespace, primaries, false)
+	opts.ReplicasPerPrimary = replicasPerPrimary
+	opts.Persistent = persistent
+	opts.Config = replicatedRedisConfig
+	if persistent {
+		opts.Config = replicatedPersistentRedisConfig
+	}
+	opts.RedisResources = &corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("512Mi"),
+		},
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("50m"),
+			corev1.ResourceMemory: resource.MustParse("128Mi"),
+		},
+	}
+	return opts
+}
+
+// BuildRedkey builds a Redkey object from the options: ephemeral unless Persistent is set.
 func (o ClusterOptions) BuildRedkey() *redkeyv1beta1.Redkey {
-	return &redkeyv1beta1.Redkey{
+	cluster := &redkeyv1beta1.Redkey{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      o.Name,
 			Namespace: o.Namespace,
@@ -58,7 +117,7 @@ func (o ClusterOptions) BuildRedkey() *redkeyv1beta1.Redkey {
 		Spec: redkeyv1beta1.RedkeySpec{
 			Primaries:          o.Primaries,
 			ReplicasPerPrimary: o.ReplicasPerPrimary,
-			Ephemeral:          true,
+			Ephemeral:          !o.Persistent,
 			Image:              GetRedisImage(),
 			Robin: redkeyv1beta1.RobinSpec{
 				Image:     GetRobinImage(),
@@ -70,8 +129,23 @@ func (o ClusterOptions) BuildRedkey() *redkeyv1beta1.Redkey {
 			PurgeKeysOnRebalance: ptr.To(o.PurgeKeysOnRebalance),
 			DeletePVC:            ptr.To(true),
 			Resources:            defaultRedisResources(),
+			Pdb:                  o.Pdb,
 		},
 	}
+	if o.Config != "" {
+		cluster.Spec.Config = o.Config
+	}
+	if o.RedisResources != nil {
+		cluster.Spec.Resources = o.RedisResources
+	}
+	if o.Persistent {
+		cluster.Spec.Storage = replicatedStorage
+		cluster.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	}
+	if o.StatefulSetOverride != nil {
+		cluster.Spec.Override = &redkeyv1beta1.RedkeyOverrideSpec{StatefulSet: o.StatefulSetOverride}
+	}
+	return cluster
 }
 
 // CreateRedkey creates a Redkey in the given namespace.
@@ -123,6 +197,20 @@ func ScaleCluster(ctx context.Context, c client.Client, namespace, name string, 
 			}
 			return false, err
 		})
+}
+
+// UpdateRedkey applies mutate to the Redkey, retrying on conflicts.
+func UpdateRedkey(
+	ctx context.Context, c client.Client, namespace, name string, mutate func(*redkeyv1beta1.Redkey),
+) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cluster, err := GetRedkey(ctx, c, namespace, name)
+		if err != nil {
+			return err
+		}
+		mutate(cluster)
+		return c.Update(ctx, cluster)
+	})
 }
 
 // WaitForScaleAck waits until the Redis StatefulSet reflects the expected replica count, which

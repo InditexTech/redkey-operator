@@ -28,6 +28,7 @@ var healthConditionTypes = []string{
 	redisv1.ConditionSlotsCovered,
 	redisv1.ConditionSlotsBalanced,
 	redisv1.ConditionReplicasBalanced,
+	redisv1.ConditionReplicasLinked,
 	redisv1.ConditionClusterCheckPassing,
 }
 
@@ -387,7 +388,7 @@ var _ = Describe("Scale to Zero Reconciliation", func() {
 			Expect(listConfigs(ctx, clusterName, namespace)).To(BeEmpty())
 
 			series := conditionMetric(namespace, clusterName)
-			Expect(series).To(HaveLen(9 * 3))
+			Expect(series).To(HaveLen((3 + len(healthConditionTypes)) * 3))
 			Expect(series).To(HaveKeyWithValue("Ready/true/ScaledToZero", 1.0))
 			Expect(series).To(HaveKeyWithValue("Healthy/unknown/ScaledToZero", 1.0))
 			Expect(series).To(HaveKeyWithValue("Healthy/false/ScaledToZero", 0.0))

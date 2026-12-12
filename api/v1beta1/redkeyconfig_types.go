@@ -38,6 +38,7 @@ const (
 	SubstatusRebalancing       = "Rebalancing"       // Redistributing hash slots across the cluster primaries.
 	SubstatusAttachingReplicas = "AttachingReplicas" // Associating replica nodes to their assigned primaries.
 	SubstatusVerifying         = "Verifying"         // Checking cluster health and slot coverage before completion.
+	SubstatusFailingOver       = "FailingOver"       // Coordinated CLUSTER FAILOVER moving a shard's primary role to another pod.
 
 	// ScaleUp specific.
 	SubstatusInitializingNodes = "InitializingNodes" // Meeting the new nodes into the cluster before rebalancing.
@@ -56,12 +57,18 @@ const (
 	SubstatusDeletingResources = "DeletingResources" // Tearing down the StatefulSet and related resources.
 	SubstatusDeletingPVCs      = "DeletingPVCs"      // Removing the PersistentVolumeClaims for the cluster.
 
-	// Upgrade — Rolling N+1 substatus values.
-	SubstatusUpgradeScalingUp     = "AddingExtraNode"   // Scaling StatefulSet +1 (or +replicas) and meeting extra node(s).
-	SubstatusUpgradeResharding    = "DrainingNode"      // Migrating slots from current partition node to destination.
-	SubstatusUpgradeRollingUpdate = "RollingUpdate"     // Waiting for pod at current partition to be recreated with new image.
-	SubstatusUpgradeEnding        = "MovingLastSlots"   // Migrating slots from extra node back to node 0.
-	SubstatusUpgradeScalingDown   = "RemovingExtraNode" // Scaling StatefulSet back to original size.
+	// Upgrade — Rolling N+1 substatus values. Each shard is moved to a group of upgraded pods by
+	// replication and a coordinated failover; no slots are migrated.
+	SubstatusUpgradeScalingUp           = "AddingExtraNode"     // Scaling StatefulSet up by 1 primary + replicas and meeting the extra pods.
+	SubstatusUpgradeSyncingReplicas     = "SyncingReplicas"     // Upgraded pods replicating the primary of the shard being upgraded.
+	SubstatusUpgradeRollingUpdate       = "RollingUpdate"       // Recreating the shard's previous pods with the new pod template.
+	SubstatusUpgradeReleasingExtraNodes = "ReleasingExtraNodes" // Moving the shard served by the extra pods back to regular pods.
+	SubstatusUpgradeScalingDown         = "RemovingExtraNode"   // Scaling StatefulSet back to original size.
+
+	// Legacy Rolling N+1 substatus values, written only by Robin 0.2.x and earlier (slot-migration
+	// upgrade). Newer Robin versions read them only to detect an upgrade started by an older Robin.
+	SubstatusUpgradeResharding = "DrainingNode"    // Migrating slots from current partition node to destination.
+	SubstatusUpgradeEnding     = "MovingLastSlots" // Migrating slots from extra node back to node 0.
 
 	// Upgrade — Fast Upgrade substatus values.
 	SubstatusFastUpgrading     = "FastUpgrading"  // StatefulSet updated and pods deleted for fast upgrade.
@@ -85,6 +92,7 @@ const (
 	ConditionSlotsCovered        = "SlotsCovered"        // All 16384 hash slots are assigned.
 	ConditionSlotsBalanced       = "SlotsBalanced"       // Slots are evenly distributed across primaries.
 	ConditionReplicasBalanced    = "ReplicasBalanced"    // Replicas are correctly spread across primaries.
+	ConditionReplicasLinked      = "ReplicasLinked"      // Every replica has its link to its primary up and holds a complete copy.
 	ConditionClusterCheckPassing = "ClusterCheckPassing" // redis-cli --cluster check reports no problems.
 )
 
