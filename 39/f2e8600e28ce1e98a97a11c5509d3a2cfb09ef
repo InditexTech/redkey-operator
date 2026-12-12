@@ -1,0 +1,30 @@
+test/chaos/framework/abrupt.go
+  h_daebd220e3f9d7 1-361
+test/chaos/framework/abrupt_test.go
+  h_daebd220e3f9d7 1-56
+test/chaos/k6.Dockerfile
+  h_daebd220e3f9d7 20-23
+test/chaos/replicated_abrupt_test.go
+  h_daebd220e3f9d7 1-136
+test/chaos/replicated_helpers_test.go
+  h_daebd220e3f9d7 9,60-62,330-348,350-370,374,395-407,412-415,443-498,505,507-537,539,542-592
+test/chaos/replicated_ready_test.go
+  h_daebd220e3f9d7 110
+test/chaos/replicated_scale_test.go
+  h_daebd220e3f9d7 29-30,46,73,80,124-142,145-150,153,242-269
+test/chaos/replicated_soak_test.go
+  h_daebd220e3f9d7 72-73,130,133,220
+test/chaos/replicated_upgrade_test.go
+  h_daebd220e3f9d7 106-108,111-113,138-143,145,148,150-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "39f2e8600e28ce1e98a97a11c5509d3a2cfb09ef",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
