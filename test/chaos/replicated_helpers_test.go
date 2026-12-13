@@ -635,7 +635,8 @@ func (fx *replicatedFixture) partition(pod string) *framework.PartitionHandle {
 
 	// The flag is in the view of the other nodes only until Robin forgets the failed node, which on an
 	// ephemeral cluster is a second after it is flagged: the log of the nodes keeps it. When the pod is
-	// replaced meanwhile (an upgrade recycles it) the partition goes with it and there is nothing to prove.
+	// replaced or reset meanwhile (an upgrade recycles and frees its pods) the partition goes with it, or the node
+	// has another identity than the one the others would flag, and there is nothing to prove.
 	Eventually(func(g Gomega) {
 		now, err := framework.PodUID(ctx, k8sClientset, fx.ns(), pod)
 		if apierrors.IsNotFound(err) || (err == nil && now != uid) {
@@ -643,6 +644,9 @@ func (fx *replicatedFixture) partition(pod string) *framework.PartitionHandle {
 		}
 		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
 		g.Expect(err).NotTo(HaveOccurred())
+		if now, ok := t.Pod(pod); ok && now.Myself.ID != victim.Myself.ID {
+			return // Robin reset the node (an upgrade frees its pods) and it has a new identity: nothing to see
+		}
 		failing := false
 		var others []string
 		for _, p := range t.Pods {
