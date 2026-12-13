@@ -68,10 +68,11 @@ var (
 	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
 	// before the replica is back: the election starts with fewer candidates and takes longer.
 	LimitsOverlappingFaults = ClientLimits{Gap: 4, FailedBase: 2, FailedPerFault: 8, Streak: 6}
-	// LimitsRestartedPrimary is for a window in which the container of a primary is restarted in its
-	// pod (a crash, an OOM kill): the node is back within seconds, often before the cluster fails it
-	// over, and the clients of its slots fail in the meantime, so what it allows is many failed
-	// writes but not a long time without an acknowledged one.
+	// LimitsRestartedPrimary is for a window in which the container of a primary crashes or is OOM-killed.
+	// The restart guard of an ephemeral cluster keeps Redis from starting again in the same pod, so the
+	// pod is recreated and the shard is failed over like one of a lost pod; a persistent node comes back
+	// by itself, often before the cluster starts a failover. Clients fail many writes (those of the slots
+	// of the shard) but the gap is bounded by the failover.
 	LimitsRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 58, Streak: 6}
 	// LimitsPartitionedPrimary is for a window in which a primary is cut off from the cluster while it
 	// keeps serving clients, until the cluster fails it over and the partition is lifted.

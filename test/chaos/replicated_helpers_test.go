@@ -328,52 +328,6 @@ func expectNoSlotOwnerDown(probe *e2e.FailProbe, operation string) {
 		e2e.SummarizeFailEvents(events))
 }
 
-// Specs that hit a defect of Robin that is known and tracked are labelled known-issue plus the label
-// of the issue, and are skipped unless CHAOS_KNOWN_ISSUES=run, so a run does not fail for something
-// that is already reported. They stay in the suite to be run when the defect is fixed.
-const (
-	knownIssueLabel  = "known-issue"
-	replicaWipeLabel = "robin-99"
-	partitionLabel   = "robin-103"
-)
-
-var knownIssues = map[string]string{
-	replicaWipeLabel: "redkey-robin#99: the replica of an ephemeral primary restarted in place is emptied " +
-		"before it is promoted",
-	partitionLabel: "redkey-robin#103: the Rolling N+1 upgrade waits for ever when the shard it is moving ends up " +
-		"served by a pod outside the step",
-}
-
-// replicaWipe labels a spec that hits redkey-robin#99 when the fault restarts the Redis container of a
-// primary of an ephemeral cluster in its pod (a crash, an OOM kill): the replica resynchronizes from the
-// empty node that comes back at the same address and may lose its copy of the shard.
-func replicaWipe(kind framework.AbruptKind, primary bool) Labels {
-	if primary && (kind == framework.AbruptCrash || kind == framework.AbruptOOM) {
-		return Label(knownIssueLabel, replicaWipeLabel)
-	}
-	return Label()
-}
-
-// skipKnownIssues skips the current spec when it is labelled with a known issue and the known issues
-// are not to be run. Call it first in the BeforeEach of the specs that may carry one, so no cluster
-// is created for a spec that is skipped.
-func skipKnownIssues() {
-	GinkgoHelper()
-	for _, l := range CurrentSpecReport().Labels() {
-		if why, known := knownIssues[l]; known && !framework.RunKnownIssue(l) {
-			Skip(fmt.Sprintf("known issue %s (set %s=run, or %s=%s, to run it)", why, framework.EnvKnownIssues,
-				framework.EnvKnownIssues, l))
-		}
-	}
-}
-
-// knownIssue reports whether the abrupt fault of the given kind number (see planFault) hits a known
-// issue on this cluster and is not to be run.
-func (fx *replicatedFixture) knownIssue(kind int) bool {
-	f := abruptFaults[kind-faultKinds]
-	return !fx.persistent && !framework.RunKnownIssue(replicaWipeLabel) && len(replicaWipe(f.kind, f.primary)) > 0
-}
-
 // faultKinds is the number of kinds of graceful fault planFault knows (the pods are deleted with
 // their grace period), and abruptFaultKinds the number of abrupt ones, which planFault numbers after
 // them: see abruptFaults.
@@ -504,27 +458,14 @@ func planFault(rng *rand.Rand, t *e2e.Topology, kind int) faultPlan {
 	}
 }
 
-// partitionIssue reports whether the soak of this cluster must not draw partitions because of
-// redkey-robin#103: on an ephemeral cluster, a partition of a primary while an upgrade runs, with the
-// faults that follow it, can leave the shard being moved served by a pod outside the step, and the
-// upgrade waits for ever.
-func (fx *replicatedFixture) partitionIssue(kind int) bool {
-	return !fx.persistent && !framework.RunKnownIssue(partitionLabel) &&
-		abruptFaults[kind-faultKinds].kind == framework.AbruptPartition
-}
-
 // randomFaultKind draws the kind of a fault for the soak: half of them graceful and half abrupt. A
-// partition is only drawn when partitions are possible, and a fault that hits a known issue only when
-// the known issues are run.
+// partition is only drawn when partitions are possible.
 func (fx *replicatedFixture) randomFaultKind(rng *rand.Rand) int {
 	if rng.Intn(2) == 0 {
 		return rng.Intn(faultKinds)
 	}
 	for {
 		kind := faultKinds + rng.Intn(abruptFaultKinds)
-		if fx.knownIssue(kind) || fx.partitionIssue(kind) {
-			continue
-		}
 		if abruptFaults[kind-faultKinds].kind != framework.AbruptPartition || fx.partitionPossible() {
 			return kind
 		}
@@ -537,6 +478,7 @@ type injected struct {
 	abrupt    framework.AbruptKind
 	uid       types.UID // UID of the pod before it was deleted or killed
 	restarts  int32     // restarts of the Redis container before a crash or an OOM kill
+	guarded   bool      // the pod does not start Redis again after a crash: it is recreated
 	partition *framework.PartitionHandle
 }
 
@@ -595,6 +537,12 @@ func (fx *replicatedFixture) injectOne(pod string, abrupt framework.AbruptKind) 
 		f.uid, err = framework.KillPod(ctx, k8sClientset, fx.ns(), pod)
 	case framework.AbruptCrash, framework.AbruptOOM:
 		f.restarts, err = framework.RedisRestarts(ctx, k8sClientset, fx.ns(), pod)
+		if err == nil {
+			f.uid, err = framework.PodUID(ctx, k8sClientset, fx.ns(), pod)
+		}
+		if err == nil {
+			f.guarded, err = framework.RestartGuarded(ctx, k8sClientset, fx.ns(), pod)
+		}
 		if err == nil && abrupt == framework.AbruptCrash {
 			err = framework.CrashRedis(ctx, fx.ns(), pod)
 		} else if err == nil {
@@ -672,6 +620,12 @@ func (fx *replicatedFixture) awaitFaults(faults []injected) {
 	for _, f := range faults {
 		switch f.abrupt {
 		case framework.AbruptCrash, framework.AbruptOOM:
+			if f.guarded {
+				// The container is not started again: Robin recreates the pod.
+				GinkgoWriter.Printf("NOTE: %s has the restart guard, it must be recreated\n", f.pod)
+				Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), f.pod, f.uid, podReplaceBudget)).To(Succeed())
+				continue
+			}
 			end, err := framework.WaitRedisRestarted(ctx, k8sClientset, fx.ns(), f.pod, f.restarts, podReplaceBudget)
 			Expect(err).NotTo(HaveOccurred())
 			switch {
