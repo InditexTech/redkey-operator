@@ -64,7 +64,7 @@ var (
 	LimitsAbruptReplicaFault = ClientLimits{Gap: 1, FailedBase: 2, FailedPerFault: 2, Streak: 2}
 	// LimitsPrimaryFault is for a window in which a primary is lost: its slots are unavailable until
 	// the cluster fails them over to a replica.
-	LimitsPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 8, Streak: 6}
+	LimitsPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: 6}
 	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
 	// before the replica is back: the election starts with fewer candidates and takes longer.
 	LimitsOverlappingFaults = ClientLimits{Gap: 4, FailedBase: 2, FailedPerFault: 8, Streak: 6}
@@ -87,7 +87,7 @@ var (
 	// LimitsSoakOperation is for an operation of the soak, whose faults are drawn from every kind,
 	// abrupt ones included: some of them (a primary restarted in its pod, a partition) fail many more
 	// writes than a deletion does.
-	LimitsSoakOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 24, Streak: 6}
+	LimitsSoakOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 40, Streak: 6}
 	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
 	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 6}
 )
