@@ -75,7 +75,7 @@ func soakSpec(prefix string, persistent bool) {
 		seed := chaosSeed + 20
 		rng := rand.New(rand.NewSource(seed))
 		GinkgoWriter.Printf("SOAK: duration=%s, seed=%d\n", duration, seed)
-		if !fx.persistent && !framework.RunKnownIssues() {
+		if !fx.persistent && !framework.RunKnownIssue(partitionLabel) {
 			GinkgoWriter.Printf("SOAK: no partitions are drawn, they hit %s (set %s=run to draw them)\n",
 				knownIssues[partitionLabel], framework.EnvKnownIssues)
 		}

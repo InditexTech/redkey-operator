@@ -228,8 +228,8 @@ possible`), the partition specs are skipped and the soak does not draw partition
 
 **Known issues.** A spec that hits a defect that is known and reported carries the labels `known-issue`
 and the one of the issue, and is skipped with a message that names it, so a run does not fail for
-something already tracked. `CHAOS_KNOWN_ISSUES=run` runs them (to check a fix), and
-`--label-filter='!known-issue'` excludes them. The faults that hit one are also left out of the mixed
+something already tracked. `CHAOS_KNOWN_ISSUES=run` runs them all (to check a fix), a list of labels
+(`CHAOS_KNOWN_ISSUES=robin-101`) only those of the issues in it, and `--label-filter='!known-issue'` excludes them. The faults that hit one are also left out of the mixed
 spec and of the soak. Today:
 
 | Label | Issue | Specs |
@@ -417,7 +417,7 @@ that image must be available to the nodes.
 | `CHAOS_K6_VUS` | `10` | Number of k6 virtual users generating load. |
 | `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
 | `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit, for a runner slower than the one they were calibrated on (for example `2`). |
-| `CHAOS_KNOWN_ISSUES` | _(unset)_ | Set to `run` to also run the specs that hit a [known issue](#abrupt-faults-label-chaos-replicated-abrupt) of Robin; by default they are skipped. |
+| `CHAOS_KNOWN_ISSUES` | _(unset)_ | Set to `run` to also run the specs that hit a [known issue](#abrupt-faults-label-chaos-replicated-abrupt) of Robin, which are skipped by default, or to a comma-separated list of the labels of the issues to run (for example `robin-101`). |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |

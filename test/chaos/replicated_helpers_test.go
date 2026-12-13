@@ -357,12 +357,10 @@ func replicaWipe(kind framework.AbruptKind, primary bool) Labels {
 // is created for a spec that is skipped.
 func skipKnownIssues() {
 	GinkgoHelper()
-	if framework.RunKnownIssues() {
-		return
-	}
 	for _, l := range CurrentSpecReport().Labels() {
-		if why, known := knownIssues[l]; known {
-			Skip(fmt.Sprintf("known issue %s (set %s=run to run it)", why, framework.EnvKnownIssues))
+		if why, known := knownIssues[l]; known && !framework.RunKnownIssue(l) {
+			Skip(fmt.Sprintf("known issue %s (set %s=run, or %s=%s, to run it)", why, framework.EnvKnownIssues,
+				framework.EnvKnownIssues, l))
 		}
 	}
 }
@@ -371,7 +369,7 @@ func skipKnownIssues() {
 // issue on this cluster and is not to be run.
 func (fx *replicatedFixture) knownIssue(kind int) bool {
 	f := abruptFaults[kind-faultKinds]
-	return !fx.persistent && !framework.RunKnownIssues() && len(replicaWipe(f.kind, f.primary)) > 0
+	return !fx.persistent && !framework.RunKnownIssue(replicaWipeLabel) && len(replicaWipe(f.kind, f.primary)) > 0
 }
 
 // faultKinds is the number of kinds of graceful fault planFault knows (the pods are deleted with
@@ -508,7 +506,7 @@ func planFault(rng *rand.Rand, t *e2e.Topology, kind int) faultPlan {
 // redkey-robin#101: on an ephemeral cluster Robin forgets the partitioned node as if its pod had been
 // recreated, and the faults that follow it before it is met again can lose a shard.
 func (fx *replicatedFixture) partitionIssue(kind int) bool {
-	return !fx.persistent && !framework.RunKnownIssues() &&
+	return !fx.persistent && !framework.RunKnownIssue(partitionLabel) &&
 		abruptFaults[kind-faultKinds].kind == framework.AbruptPartition
 }
 
