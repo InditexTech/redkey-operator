@@ -69,10 +69,16 @@ func soakSpec(prefix string, persistent bool) {
 
 	It("stays healthy and keeps its data while faults and operations follow one another under load", func() {
 		fx.startLoad()
+		// Find out now whether partitions are possible, so they are drawn or not from the start.
+		fx.partitionPossible()
 		duration := framework.GetSoakDuration()
 		seed := chaosSeed + 20
 		rng := rand.New(rand.NewSource(seed))
 		GinkgoWriter.Printf("SOAK: duration=%s, seed=%d\n", duration, seed)
+		if !fx.persistent && !framework.RunKnownIssues() {
+			GinkgoWriter.Printf("SOAK: no partitions are drawn, they hit %s (set %s=run to draw them)\n",
+				knownIssues[partitionLabel], framework.EnvKnownIssues)
+		}
 
 		stats := &soakStats{}
 		started := time.Now()
@@ -125,10 +131,10 @@ func soakRoundName(kind int) string {
 // soakFaultsRound injects two or three faults in a row, each recovered before the next.
 func (fx *replicatedFixture) soakFaultsRound(rng *rand.Rand, stats *soakStats) {
 	for range 2 + rng.Intn(2) {
-		plan := planFault(rng, fx.topology(), rng.Intn(faultKinds))
+		plan := planFault(rng, fx.topology(), fx.randomFaultKind(rng))
 		GinkgoWriter.Printf("SOAK fault: %s %v\n", plan.desc, plan.victims)
 		start := time.Now()
-		fx.awaitReplaced(fx.inject(plan))
+		fx.awaitFaults(fx.inject(plan))
 		stats.faults++
 		fx.waitRecovered(plan.desc)
 		fx.checkProbe(plan.desc, start, time.Now(), plan.limits, len(plan.victims))
@@ -190,7 +196,7 @@ func (fx *replicatedFixture) operateUnderFaults(what string, rng *rand.Rand, sta
 	stats.faults += faults
 	fx.waitRecovered(what)
 	GinkgoWriter.Printf("SOAK %s: %d faults during it, done in %s\n", what, faults, time.Since(start).Round(time.Second))
-	fx.checkProbe(what, start, time.Now(), framework.LimitsOperation, faults)
+	fx.checkProbe(what, start, time.Now(), framework.LimitsSoakOperation, faults)
 }
 
 // injectUntil injects a random fault at a steady, jittered cadence until done reports true, at most
@@ -215,7 +221,7 @@ func (fx *replicatedFixture) injectUntil(rng *rand.Rand, what string, done func(
 		if time.Now().Before(next) || !fx.everyShardRedundant() {
 			continue
 		}
-		plan := planFault(rng, fx.topology(), rng.Intn(faultKinds))
+		plan := planFault(rng, fx.topology(), fx.randomFaultKind(rng))
 		GinkgoWriter.Printf("SOAK fault during %s: %s %v\n", what, plan.desc, plan.victims)
 		fx.inject(plan)
 		faults++

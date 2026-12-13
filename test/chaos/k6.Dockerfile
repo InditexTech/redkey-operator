@@ -17,6 +17,10 @@ RUN xk6 build \
     --output /k6
 
 FROM debian:trixie-slim AS final
+# iptables lets the chaos specs cut a pod off from the others from an ephemeral container that uses
+# this image (a network partition), so nothing has to be installed while the specs run.
+RUN apt-get update && apt-get install -y --no-install-recommends iptables \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /k6 /usr/bin/k6
 COPY k6scripts/ /scripts/
 ENTRYPOINT ["/usr/bin/k6"]
