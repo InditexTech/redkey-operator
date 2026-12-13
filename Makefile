@@ -383,6 +383,7 @@ K6_IMG ?= localhost:$(REGISTRY_PORT)/redkey-k6:dev
 # CHAOS_DISRUPTION_REBALANCE_INTERVAL: slower cadence in seconds used while only a slot rebalance is pending (default 120).
 # CHAOS_CLIENT_LIMITS: what a spec does when the client probe saw more than its limits: enforce (default), warn or off.
 # CHAOS_CLIENT_LIMITS_FACTOR: multiplies every client limit, for a runner slower than the one they were calibrated on (default 1).
+# CHAOS_KNOWN_ISSUES: set to run (or to a comma-separated list of issue labels, e.g. robin-103) to also run the specs that hit a known defect of Robin, which are skipped by default.
 CHAOS_ITERATIONS ?=
 CHAOS_SOAK_DURATION ?=
 CHAOS_SEED ?=
@@ -392,6 +393,7 @@ CHAOS_DISRUPTION_INTERVAL ?=
 CHAOS_DISRUPTION_REBALANCE_INTERVAL ?=
 CHAOS_CLIENT_LIMITS ?=
 CHAOS_CLIENT_LIMITS_FACTOR ?=
+CHAOS_KNOWN_ISSUES ?=
 
 # CHAOS_ENV collects all chaos env vars that are set, to forward them to the test process.
 CHAOS_ENV = IMAGE_OPERATOR=$(IMAGE_OPERATOR) IMAGE_ROBIN=$(IMAGE_ROBIN) K6_IMG=$(K6_IMG)
@@ -404,6 +406,7 @@ CHAOS_ENV += $(if $(CHAOS_DISRUPTION_INTERVAL),CHAOS_DISRUPTION_INTERVAL=$(CHAOS
 CHAOS_ENV += $(if $(CHAOS_DISRUPTION_REBALANCE_INTERVAL),CHAOS_DISRUPTION_REBALANCE_INTERVAL=$(CHAOS_DISRUPTION_REBALANCE_INTERVAL),)
 CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS),CHAOS_CLIENT_LIMITS=$(CHAOS_CLIENT_LIMITS),)
 CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS_FACTOR),CHAOS_CLIENT_LIMITS_FACTOR=$(CHAOS_CLIENT_LIMITS_FACTOR),)
+CHAOS_ENV += $(if $(CHAOS_KNOWN_ISSUES),CHAOS_KNOWN_ISSUES=$(CHAOS_KNOWN_ISSUES),)
 
 .PHONY: k6-build
 k6-build: ## Build the k6 load-generator image used by chaos tests.

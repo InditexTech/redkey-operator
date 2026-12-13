@@ -172,6 +172,7 @@ is bounded instead by the client limits: the specs log what the probe saw (`PROB
 | `scale-up` | **3→4 primaries, 1 replica.** The migrations are held in progress and a replica, and in another case the *source primary* of a migration, is deleted. Redis fails the source over to its replica and the orphaned migration completes against it. |
 | `replicas` | **1→2→1 replicas per primary.** Robin is restarted while a new replica synchronizes; when the number goes back to 1 every shard must keep one synchronized replica, not only the right number of pods. |
 | `upgrade` | **Rolling N+1 upgrade.** A reserve pod deleted while it synchronizes (ephemeral), and Robin restarted in the final handover of the shard served by the extra pods (persistent). The recorded partition never increases, the extra pods are added once, the upgrade record ConfigMap is gone at the end, and the slot ranges and keys are unchanged. |
+| `abrupt` | **Abrupt faults** (see below): a crash, a pod killed without grace, an OOM kill and a network partition, on a Ready cluster, during a scale-up, a scale-down and an upgrade. |
 | `soak` | **Soak** (see below). |
 | `drain` | **Node drains** (see below). |
 
@@ -179,6 +180,62 @@ To hold an ASM migration in progress the `scale-down` and `scale-up` specs use
 `DEBUG ASM-FAILPOINT migrate-main-channel handoff-prep` (the clusters enable
 `enable-debug-command`) and release it afterwards. A `redis-cli` that dies mid-task leaves the task
 running inside Redis; the new Robin retries and finishes the drain once the stall is released.
+
+#### Abrupt faults (`Label: chaos, replicated, abrupt`)
+
+A node drain, and every fault above, deletes pods with their grace period: Redis gets time to shut
+down. A crash, an out-of-memory kill, the loss of a node or a cut in the network do not give it that.
+These specs inject them:
+
+| Fault | How it is injected | What happens to the pod |
+| ----- | ------------------ | ----------------------- |
+| Crash | `DEBUG SEGFAULT` (the clusters enable `enable-debug-command`) | The kubelet restarts the container **in the same pod**: same IP. An ephemeral node loses its `nodes.conf` and comes back with a new node ID and no data; a persistent one reloads its AOF and its identity. |
+| Kill | The pod is deleted with a grace period of 0 | The container gets a SIGKILL and the StatefulSet creates the pod again, with a new IP. |
+| OOM kill | `maxmemory 0` and `DEBUG POPULATE` beyond the memory limit of the container | The kernel kills the container, which restarts in the same pod like a crash. The spec refuses to run on a pod without a memory limit. |
+| Partition | `iptables` DROP rules between the pod and the other Redis pods, for four node timeouts (at least 20 s) | The pod keeps running and serving clients, but the cluster cannot reach it until the rules are lifted. |
+
+Where they run (each on a replica and on a primary unless it says otherwise):
+
+- **Ready cluster, ephemeral:** the four faults, and one spec with every fault on a replica and on a
+  primary once, in a seeded random order. The replica must take over the shard of a primary that
+  was lost.
+- **Ready cluster, persistent:** the four faults on a primary and the crash and the kill on a replica.
+  A persistent node keeps its identity and its volume, so it may come back before the cluster starts
+  a failover: a promotion is not required, the data and the roles must be right afterwards.
+- **Scale-up:** each fault on the source primary of a migration, while the rebalance is held in
+  progress.
+- **Scale-down:** a kill and a crash of a primary of a kept shard that is being moved from an ordinal
+  the shrink removes.
+- **Upgrade:** each fault on a reserve pod while it synchronizes.
+- **Soak:** half of the faults it injects are abrupt and are drawn from these.
+
+They require the same as the other specs. They cannot require every acknowledged write to survive:
+Redis replicates asynchronously, a persistent node fsyncs its AOF once a second, and a primary on the
+wrong side of a partition accepts writes until it notices. They also prove that the fault was
+injected the way it says: the pod has a new UID (kill), the previous run of the container ended with
+the `OOMKilled` reason (OOM kill) or a non-zero exit code (crash), or another node flags the isolated
+one as failing (partition). The kubelet sometimes restarts a container without reporting how the
+previous run ended; the spec then takes the restart as the proof and logs a `NOTE`.
+
+**The partition** is not a `NetworkPolicy`: on Kind (kindnet) it blocks new connections but not the
+ones that are already open, and the cluster bus keeps its connections open. The rules are applied from
+an *ephemeral container* with `NET_ADMIN` that shares the network namespace of the pod and lifts them
+by itself when it ends (and when it dies). It uses the k6 image, which installs `iptables` when it is
+built, so nothing is installed while the specs run and they run the same wherever the cluster is. When
+the pods cannot be partitioned (the cluster does not allow `NET_ADMIN` in an ephemeral container, or
+the node has no netfilter) a short trial partition finds out, the output says why (`PARTITION not
+possible`), the partition specs are skipped and the soak does not draw partitions.
+
+**Known issues.** A spec that hits a defect that is known and reported carries the labels `known-issue`
+and the one of the issue, and is skipped with a message that names it, so a run does not fail for
+something already tracked. `CHAOS_KNOWN_ISSUES=run` runs them all (to check a fix), a list of labels
+(`CHAOS_KNOWN_ISSUES=robin-103`) only those of the issues in it, and `--label-filter='!known-issue'` excludes them. The faults that hit one are also left out of the mixed
+spec and of the soak. Today:
+
+| Label | Issue | Specs |
+| ----- | ----- | ----- |
+| `robin-99` | [redkey-robin#99](https://github.com/inditextech/redkey-robin/issues/99) | A crash or an OOM kill of a primary of an ephemeral cluster (Ready cluster, source of a migration of a scale-up, kept shard of a scale-down): the container restarts at the same address, the replica reconnects to the empty node and may be emptied before Robin promotes it, so the shard loses its data. |
+| `robin-103` | [redkey-robin#103](https://github.com/inditextech/redkey-robin/issues/103) | The Rolling N+1 upgrade waits for ever when the shard it is moving ends up served by a pod outside the step: it has been seen when a primary is partitioned while an upgrade runs and other faults follow. Only the soak of the ephemeral cluster, where faults follow one another, hits it, so no spec carries the label: the soak does not draw partitions unless `CHAOS_KNOWN_ISSUES=run` or `robin-103`. |
 
 #### Client limits
 
@@ -190,10 +247,14 @@ recovery with the limits of that kind of window:
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
 | A replica, Robin or the operator deleted, or an operation in which no primary is lost (a scale-down, a change of replicas, an upgrade) | 0.5 node timeouts | 2, plus 2 per fault | 2 |
-| A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source | 3 node timeouts | 2, plus 8 per fault | 6 |
+| An abrupt fault on a replica (a crash, a kill, an OOM kill, a partition) | 1 node timeout | 2, plus 2 per fault | 2 |
+| A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source; or a primary killed without grace | 3 node timeouts | 2, plus 8 per fault | 6 |
+| A primary whose container is restarted in its pod (a crash, an OOM kill) | 3 node timeouts | 2, plus 58 per fault | 6 |
+| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 16 per fault | 6 |
+| An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
-| An operation of the soak with faults injected while it runs | 3 node timeouts | 8, plus 8 per fault | 6 |
-| A whole soak | 3 node timeouts | 1.5 % of the writes | 6 |
+| An operation of the soak with faults injected while it runs | 3 node timeouts | 8, plus 24 per fault | 6 |
+| A whole soak | 3 node timeouts | 2.2 % of the writes | 6 |
 
 The node timeout is the `cluster-node-timeout` of the cluster, read from a Redis node (5 s with
 Robin's default), so the limits keep their meaning if it changes. A fault is each Redis pod deleted
@@ -202,9 +263,11 @@ time without an acknowledged write tends to come in steps of about 5 s: one step
 being failed over, two are the worst case seen, and a third one is what the limits are there to
 catch.
 
-**Calibration.** The limits come from five runs of the whole `replicated` group on Kind (one node,
-four specs in parallel: 211 windows, 10 of them whole soaks) and five of the node drains. No window
-used more than 70 % of any limit. They were measured on a development machine with 12 CPUs and 30 GB
+**Calibration.** The limits of the rows without an abrupt fault come from five runs of the whole `replicated`
+group on Kind (one node, four specs in parallel: 211 windows, 10 of them whole soaks) and five of the
+node drains; those of the rows of the abrupt faults, from five runs of the `abrupt` group (24
+specs and 5 to 12 windows of each kind per run) and, for the two soak rows, three runs of the soaks (six soaks). No window used
+more than 70 % of any limit. They were measured on a development machine with 12 CPUs and 30 GB
 of memory, which is more than a GitHub runner has (4 vCPUs and 16 GB), so the limits have not been
 validated on one: before enforcing them in a workflow, run it in `warn` mode a few times on the runner
 and compare the `LIMITS` lines with the values below. The worst values seen were:
@@ -214,8 +277,13 @@ and compare the `LIMITS` lines with the values below. The worst values seen were
 | No primary lost | 1.0 s | 2 | 1 |
 | A primary lost | 10.3 s | 7 | 4 |
 | A replica and then the primary of the same shard | 12.4 s | 5 | 3 |
-| An operation of the soak | 10.4 s | 25 | 3 |
-| A whole soak | 10.4 s | 0.69 % | 3 |
+| An operation of the soak | 10.4 s | 38 | 4 |
+| A whole soak | 10.4 s | 1.41 % | 4 |
+| An abrupt fault on a replica | 2.9 s | 1 | 1 |
+| A primary killed without grace | 10.5 s | 7 | 3 |
+| A primary restarted in its pod | 4.3 s | 41 | 4 |
+| A primary cut off from the cluster | 0.5 s | 12 | 3 |
+| An upgrade with an abrupt fault on the reserve pod | 4.9 s | 3 | 1 |
 
 When the output reports `LIMITS <window>: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6`, it shows
 how much of each limit that window used.
@@ -305,6 +373,9 @@ make test-chaos LABEL='replicated && !drain'
 # One group of them
 make test-chaos LABEL=scale-down
 
+# The abrupt faults, also with the specs that hit a known issue
+make test-chaos LABEL=abrupt CHAOS_KNOWN_ISSUES=run
+
 # Only the soak, for an hour
 make test-chaos LABEL=soak CHAOS_SOAK_DURATION=1h
 
@@ -346,6 +417,7 @@ that image must be available to the nodes.
 | `CHAOS_K6_VUS` | `10` | Number of k6 virtual users generating load. |
 | `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
 | `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit, for a runner slower than the one they were calibrated on (for example `2`). |
+| `CHAOS_KNOWN_ISSUES` | _(unset)_ | Set to `run` to also run the specs that hit a [known issue](#abrupt-faults-label-chaos-replicated-abrupt) of Robin, which are skipped by default, or to a comma-separated list of the labels of the issues to run (for example `robin-103`). |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |

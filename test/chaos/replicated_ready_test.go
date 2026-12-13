@@ -107,7 +107,7 @@ var _ = Describe("Chaos with replicas: faults on a Ready ephemeral cluster (3 pr
 				plan := planFault(rng, fx.topology(), order[(i-1)%faultKinds])
 				GinkgoWriter.Printf("=== Mixed faults %d/%d: %s %v ===\n", i, iterations, plan.desc, plan.victims)
 				start := time.Now()
-				fx.awaitReplaced(fx.inject(plan))
+				fx.awaitFaults(fx.inject(plan))
 				fx.waitRecovered(plan.desc)
 				fx.checkProbe(plan.desc, start, time.Now(), plan.limits, len(plan.victims))
 			}

@@ -103,9 +103,15 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 
 		AfterEach(func() { fx.teardown() })
 
-		It("finishes when a reserve pod is deleted while it synchronizes (ephemeral)", func() {
+		// reserveFault hits a reserve pod while it synchronizes, with a fault of the given kind (empty:
+		// a deletion with the grace period), or the primary of the shard it is synchronizing from, and
+		// requires the upgrade to finish.
+		reserveFault := func(abrupt framework.AbruptKind, primary bool) {
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-up-%d", GinkgoParallelProcess()),
 				framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false))
+			if abrupt == framework.AbruptPartition && !fx.partitionPossible() {
+				Skip("the pods cannot be partitioned in this cluster")
+			}
 			fx.startLoad()
 			const regularTotal = 6
 			start := time.Now()
@@ -130,17 +136,54 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 				return false
 			}, 10*time.Minute, 300*time.Millisecond).Should(BeTrue(), "no reserve pod was seen synchronizing")
 
-			By(fmt.Sprintf("deleting the reserve pod %s", reserve))
-			uid, err := framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), reserve)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), reserve, uid, podReplaceBudget)).To(Succeed())
+			victim := reserve
+			what := "a reserve pod deleted"
+			switch {
+			case primary:
+				t := fx.topology()
+				state, ok := t.Pod(reserve)
+				Expect(ok).To(BeTrue(), "%s is not part of the topology", reserve)
+				for _, p := range t.Pods {
+					if p.Myself.ID == state.Myself.MasterID {
+						victim = p.Pod
+					}
+				}
+				Expect(victim).NotTo(Equal(reserve), "the primary of %s was not found", reserve)
+				what = abruptDesc(abrupt, true) + " (the shard a reserve pod synchronizes from)"
+			case abrupt != "":
+				what = abruptDesc(abrupt, false) + " (a reserve pod)"
+			}
+			By(fmt.Sprintf("%s while it synchronizes: %s", what, victim))
+			fx.awaitFaults(fx.inject(faultPlan{victims: []string{victim}, abrupt: abrupt}))
 
-			fx.waitRecovered("the upgrade with a reserve pod deleted while it synchronized")
+			fx.waitRecovered("the upgrade with " + what + " while it synchronized")
 			expectUpgradeNeverWentBack(recorder.Stop(), sequence)
 			fx.expectUpgradeDone()
-			fx.checkProbe("upgrade with a reserve pod deleted", start, time.Now(), framework.LimitsReplicaFault, 1)
+			limits := framework.LimitsReplicaFault
+			switch {
+			case primary:
+				limits = framework.LimitsOperation
+			case abrupt != "":
+				limits = framework.LimitsReserveFault
+			}
+			fx.checkProbe("upgrade with "+what, start, time.Now(), limits, 1)
 			fx.finish()
-		})
+		}
+
+		It("finishes when a reserve pod is deleted while it synchronizes (ephemeral)", func() { reserveFault("", false) })
+
+		for _, kind := range []framework.AbruptKind{
+			framework.AbruptKill, framework.AbruptCrash, framework.AbruptOOM, framework.AbruptPartition,
+		} {
+			It(fmt.Sprintf("finishes after %s while it synchronizes (ephemeral)", abruptDesc(kind, false)+" (a reserve pod)"),
+				Label("abrupt"), func() { reserveFault(kind, false) })
+		}
+
+		// The primary of the shard that is being handed over is the one the reserve pod copies.
+		for _, kind := range []framework.AbruptKind{framework.AbruptKill, framework.AbruptPartition} {
+			It(fmt.Sprintf("finishes after %s while the reserve pod synchronizes from it (ephemeral)", abruptDesc(kind, true)),
+				Label("abrupt"), func() { reserveFault(kind, true) })
+		}
 
 		It("finishes when Robin restarts during the final handover of the extra pods (persistent)", func() {
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-upp-%d", GinkgoParallelProcess()),

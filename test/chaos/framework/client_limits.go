@@ -49,26 +49,46 @@ type ClientLimits struct {
 }
 
 // The limits of the kinds of window the specs have. They were calibrated with what the probe saw on
-// Kind in five runs of the whole group (see docs/chaos-testing.md): each leaves a margin of at least
-// 1.5 over the worst value seen. The probe's writes block for up to 5 s when a node does not answer,
-// so the gaps it reports come in steps of about 5 s: one step is a lost primary that is failed over,
-// two are the worst case seen, and a third one is what the limits are there to catch.
+// Kind in five runs of the whole group, and of the abrupt faults (see docs/chaos-testing.md): no
+// window used more than 70 % of its limit. The probe's writes block for up to 5 s when a node does
+// not answer, so the gaps it reports come in steps of about 5 s: one step is a lost primary that is
+// failed over, two are the worst case seen, and a third one is what the limits are there to catch.
 var (
 	// LimitsReplicaFault is for a window in which no primary is lost: a replica, Robin or the
 	// operator is deleted, or an operation runs that moves no primary out of service. Clients should
 	// hardly notice it.
 	LimitsReplicaFault = ClientLimits{Gap: 0.5, FailedBase: 2, FailedPerFault: 2, Streak: 2}
+	// LimitsAbruptReplicaFault is for a window in which an abrupt fault hits a replica: the OOM kill
+	// of a container is heavy for the node (it fills the memory of the pod first), and the probe may
+	// be waiting on the node it hit, so the gap is longer than for a replica that is deleted.
+	LimitsAbruptReplicaFault = ClientLimits{Gap: 1, FailedBase: 2, FailedPerFault: 2, Streak: 2}
 	// LimitsPrimaryFault is for a window in which a primary is lost: its slots are unavailable until
 	// the cluster fails them over to a replica.
 	LimitsPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 8, Streak: 6}
 	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
 	// before the replica is back: the election starts with fewer candidates and takes longer.
 	LimitsOverlappingFaults = ClientLimits{Gap: 4, FailedBase: 2, FailedPerFault: 8, Streak: 6}
+	// LimitsRestartedPrimary is for a window in which the container of a primary is restarted in its
+	// pod (a crash, an OOM kill): the node is back within seconds, often before the cluster fails it
+	// over, and the clients of its slots fail in the meantime, so what it allows is many failed
+	// writes but not a long time without an acknowledged one.
+	LimitsRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 58, Streak: 6}
+	// LimitsPartitionedPrimary is for a window in which a primary is cut off from the cluster while it
+	// keeps serving clients, until the cluster fails it over and the partition is lifted.
+	LimitsPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: 6}
+	// LimitsReserveFault is for an upgrade in which an abrupt fault hits the reserve pod that is
+	// synchronizing: the handover of the shard waits for it, so the window is longer than the one of
+	// a graceful deletion, but no client is meant to notice more than a few writes.
+	LimitsReserveFault = ClientLimits{Gap: 1.5, FailedBase: 2, FailedPerFault: 4, Streak: 2}
 	// LimitsOperation is for an operation (an upgrade or a change of the topology) with faults
 	// injected while it runs.
 	LimitsOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 8, Streak: 6}
+	// LimitsSoakOperation is for an operation of the soak, whose faults are drawn from every kind,
+	// abrupt ones included: some of them (a primary restarted in its pod, a partition) fail many more
+	// writes than a deletion does.
+	LimitsSoakOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 24, Streak: 6}
 	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
-	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.015, Streak: 6}
+	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 6}
 )
 
 // ClientAllowance is what ClientLimits allow in one window, for a given node timeout and number of

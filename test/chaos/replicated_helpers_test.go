@@ -6,6 +6,7 @@ package chaos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -56,6 +58,9 @@ type replicatedFixture struct {
 	probe  *e2e.WriterPod
 	// nodeTimeout is the cluster-node-timeout of the cluster, which the client limits are relative to.
 	nodeTimeout time.Duration
+	// partitionChecked and partitionOK record whether the pods can be partitioned (partitionPossible).
+	partitionChecked bool
+	partitionOK      bool
 }
 
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
@@ -323,14 +328,97 @@ func expectNoSlotOwnerDown(probe *e2e.FailProbe, operation string) {
 		e2e.SummarizeFailEvents(events))
 }
 
-// faultKinds is the number of kinds of fault planFault knows.
-const faultKinds = 6
+// Specs that hit a defect of Robin that is known and tracked are labelled known-issue plus the label
+// of the issue, and are skipped unless CHAOS_KNOWN_ISSUES=run, so a run does not fail for something
+// that is already reported. They stay in the suite to be run when the defect is fixed.
+const (
+	knownIssueLabel  = "known-issue"
+	replicaWipeLabel = "robin-99"
+	partitionLabel   = "robin-103"
+)
 
-// faultPlan is a fault on a cluster with replicas: the Redis pods to delete and whether Robin or the
-// operator are deleted with them, and the limits of what a client may see meanwhile.
+var knownIssues = map[string]string{
+	replicaWipeLabel: "redkey-robin#99: the replica of an ephemeral primary restarted in place is emptied " +
+		"before it is promoted",
+	partitionLabel: "redkey-robin#103: the Rolling N+1 upgrade waits for ever when the shard it is moving ends up " +
+		"served by a pod outside the step",
+}
+
+// replicaWipe labels a spec that hits redkey-robin#99 when the fault restarts the Redis container of a
+// primary of an ephemeral cluster in its pod (a crash, an OOM kill): the replica resynchronizes from the
+// empty node that comes back at the same address and may lose its copy of the shard.
+func replicaWipe(kind framework.AbruptKind, primary bool) Labels {
+	if primary && (kind == framework.AbruptCrash || kind == framework.AbruptOOM) {
+		return Label(knownIssueLabel, replicaWipeLabel)
+	}
+	return Label()
+}
+
+// skipKnownIssues skips the current spec when it is labelled with a known issue and the known issues
+// are not to be run. Call it first in the BeforeEach of the specs that may carry one, so no cluster
+// is created for a spec that is skipped.
+func skipKnownIssues() {
+	GinkgoHelper()
+	for _, l := range CurrentSpecReport().Labels() {
+		if why, known := knownIssues[l]; known && !framework.RunKnownIssue(l) {
+			Skip(fmt.Sprintf("known issue %s (set %s=run, or %s=%s, to run it)", why, framework.EnvKnownIssues,
+				framework.EnvKnownIssues, l))
+		}
+	}
+}
+
+// knownIssue reports whether the abrupt fault of the given kind number (see planFault) hits a known
+// issue on this cluster and is not to be run.
+func (fx *replicatedFixture) knownIssue(kind int) bool {
+	f := abruptFaults[kind-faultKinds]
+	return !fx.persistent && !framework.RunKnownIssue(replicaWipeLabel) && len(replicaWipe(f.kind, f.primary)) > 0
+}
+
+// faultKinds is the number of kinds of graceful fault planFault knows (the pods are deleted with
+// their grace period), and abruptFaultKinds the number of abrupt ones, which planFault numbers after
+// them: see abruptFaults.
+const (
+	faultKinds       = 6
+	abruptFaultKinds = 8
+)
+
+// abruptFaults are the abrupt faults planFault knows, in the order of their kind numbers (after
+// faultKinds): each fault on a replica and on a primary.
+var abruptFaults = [abruptFaultKinds]struct {
+	kind    framework.AbruptKind
+	primary bool
+}{
+	{framework.AbruptCrash, false}, {framework.AbruptCrash, true},
+	{framework.AbruptKill, false}, {framework.AbruptKill, true},
+	{framework.AbruptOOM, false}, {framework.AbruptOOM, true},
+	{framework.AbruptPartition, false}, {framework.AbruptPartition, true},
+}
+
+// abruptDesc names an abrupt fault on a replica or on a primary.
+func abruptDesc(kind framework.AbruptKind, primary bool) string {
+	role := "a replica"
+	if primary {
+		role = "a primary"
+	}
+	switch kind {
+	case framework.AbruptCrash:
+		return "a crash of " + role
+	case framework.AbruptKill:
+		return role + " killed without grace"
+	case framework.AbruptOOM:
+		return "an OOM kill of " + role
+	default:
+		return "a partition of " + role
+	}
+}
+
+// faultPlan is a fault on a cluster with replicas: the Redis pods it hits, how (abrupt is empty for a
+// deletion with the grace period), whether Robin or the operator are deleted with them, and the
+// limits of what a client may see meanwhile.
 type faultPlan struct {
 	desc     string
 	victims  []string
+	abrupt   framework.AbruptKind
 	robin    bool
 	operator bool
 	limits   framework.ClientLimits
@@ -351,13 +439,44 @@ func linkedReplica(t *e2e.Topology, owner e2e.RedisPodState) string {
 	return ""
 }
 
-// planFault plans one fault of the given kind on random shards of the topology: 0 a replica, 1 a
-// primary, 2 Robin and a replica, 3 Robin and a primary, 4 the operator and a primary, 5 a replica
-// and the primary of another shard. A fault never takes two copies of the same shard.
+// abruptLimits are the limits of a window in which an abrupt fault hits a replica or a primary: a
+// primary that is killed is replaced and failed over like one that is deleted, but one that is
+// restarted in place or cut off from the cluster is seen by clients in other ways.
+func abruptLimits(kind framework.AbruptKind, primary bool) framework.ClientLimits {
+	switch {
+	case !primary:
+		return framework.LimitsAbruptReplicaFault
+	case kind == framework.AbruptPartition:
+		return framework.LimitsPartitionedPrimary
+	case kind == framework.AbruptCrash || kind == framework.AbruptOOM:
+		return framework.LimitsRestartedPrimary
+	default:
+		return framework.LimitsPrimaryFault
+	}
+}
+
+// abruptPlan plans an abrupt fault on a replica or on the primary of a shard.
+func abruptPlan(kind framework.AbruptKind, owner e2e.RedisPodState, replica string, primary bool) faultPlan {
+	victim := replica
+	if primary {
+		victim = owner.Pod
+	}
+	return faultPlan{desc: abruptDesc(kind, primary), victims: []string{victim}, abrupt: kind,
+		limits: abruptLimits(kind, primary)}
+}
+
+// planFault plans one fault of the given kind on random shards of the topology. The graceful kinds
+// are 0 a replica, 1 a primary, 2 Robin and a replica, 3 Robin and a primary, 4 the operator and a
+// primary, 5 a replica and the primary of another shard; the abrupt ones, numbered from faultKinds,
+// are in abruptFaults. A fault never takes two copies of the same shard.
 func planFault(rng *rand.Rand, t *e2e.Topology, kind int) faultPlan {
 	owners := t.SlotOwners()
 	a := owners[rng.Intn(len(owners))]
 	replica := linkedReplica(t, a)
+	if kind >= faultKinds {
+		f := abruptFaults[kind-faultKinds]
+		return abruptPlan(f.kind, a, replica, f.primary)
+	}
 	if len(owners) < 2 {
 		kind = min(kind, 4)
 	}
@@ -385,28 +504,190 @@ func planFault(rng *rand.Rand, t *e2e.Topology, kind int) faultPlan {
 	}
 }
 
-// inject deletes the pods of the plan, with their normal grace period, and returns the UID each
-// Redis pod had so awaitReplaced can tell its replacement apart.
-func (fx *replicatedFixture) inject(plan faultPlan) map[string]types.UID {
+// partitionIssue reports whether the soak of this cluster must not draw partitions because of
+// redkey-robin#103: on an ephemeral cluster, a partition of a primary while an upgrade runs, with the
+// faults that follow it, can leave the shard being moved served by a pod outside the step, and the
+// upgrade waits for ever.
+func (fx *replicatedFixture) partitionIssue(kind int) bool {
+	return !fx.persistent && !framework.RunKnownIssue(partitionLabel) &&
+		abruptFaults[kind-faultKinds].kind == framework.AbruptPartition
+}
+
+// randomFaultKind draws the kind of a fault for the soak: half of them graceful and half abrupt. A
+// partition is only drawn when partitions are possible, and a fault that hits a known issue only when
+// the known issues are run.
+func (fx *replicatedFixture) randomFaultKind(rng *rand.Rand) int {
+	if rng.Intn(2) == 0 {
+		return rng.Intn(faultKinds)
+	}
+	for {
+		kind := faultKinds + rng.Intn(abruptFaultKinds)
+		if fx.knownIssue(kind) || fx.partitionIssue(kind) {
+			continue
+		}
+		if abruptFaults[kind-faultKinds].kind != framework.AbruptPartition || fx.partitionPossible() {
+			return kind
+		}
+	}
+}
+
+// injected is a fault in progress on a Redis pod.
+type injected struct {
+	pod       string
+	abrupt    framework.AbruptKind
+	uid       types.UID // UID of the pod before it was deleted or killed
+	restarts  int32     // restarts of the Redis container before a crash or an OOM kill
+	partition *framework.PartitionHandle
+}
+
+// partitionDuration is how long a partition lasts: long enough for the rest of the cluster to fail
+// the isolated node over and for the node to notice.
+func (fx *replicatedFixture) partitionDuration() time.Duration {
+	return max(4*fx.nodeTimeout, 20*time.Second)
+}
+
+// partitionPossible reports whether the pods of the cluster can be partitioned, which it finds out
+// once with a short partition of a replica. It logs why when they cannot.
+func (fx *replicatedFixture) partitionPossible() bool {
+	if fx.partitionChecked {
+		return fx.partitionOK
+	}
+	fx.partitionChecked = true
+	t := fx.topology()
+	replica := linkedReplica(t, t.SlotOwners()[0])
+	peers, err := framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, replica)
+	Expect(err).NotTo(HaveOccurred())
+	h, err := framework.PartitionPod(ctx, k8sClientset, fx.ns(), replica, framework.GetK6Image(), peers, 2*time.Second)
+	if err != nil {
+		GinkgoWriter.Printf("PARTITION not possible, the specs that need it are skipped: %v\n", err)
+		Expect(errors.Is(err, framework.ErrPartitionUnsupported)).To(BeTrue(),
+			"the partition failed for a reason other than not being supported: %v", err)
+		return false
+	}
+	Expect(h.Wait(ctx, time.Minute)).To(Succeed())
+	fx.partitionOK = true
+	return true
+}
+
+// inject applies the plan: it deletes Robin and the operator when the plan says so, and hits each
+// victim, with the grace period or abruptly. It returns what awaitFaults needs to wait for the
+// faults to be over.
+func (fx *replicatedFixture) inject(plan faultPlan) []injected {
 	if plan.robin {
 		Expect(framework.DeleteRobinPods(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
 	}
 	if plan.operator {
 		Expect(framework.DeleteOperatorPods(ctx, k8sClientset, fx.ns())).To(Succeed())
 	}
-	uids := map[string]types.UID{}
+	faults := make([]injected, 0, len(plan.victims))
 	for _, pod := range plan.victims {
-		uid, err := framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), pod)
-		Expect(err).NotTo(HaveOccurred())
-		uids[pod] = uid
+		faults = append(faults, fx.injectOne(pod, plan.abrupt))
 	}
-	return uids
+	return faults
 }
 
-// awaitReplaced waits until every deleted pod has a Ready replacement.
-func (fx *replicatedFixture) awaitReplaced(uids map[string]types.UID) {
-	for pod, uid := range uids {
-		Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), pod, uid, podReplaceBudget)).To(Succeed())
+func (fx *replicatedFixture) injectOne(pod string, abrupt framework.AbruptKind) injected {
+	GinkgoHelper()
+	f := injected{pod: pod, abrupt: abrupt}
+	var err error
+	switch abrupt {
+	case framework.AbruptKill:
+		f.uid, err = framework.KillPod(ctx, k8sClientset, fx.ns(), pod)
+	case framework.AbruptCrash, framework.AbruptOOM:
+		f.restarts, err = framework.RedisRestarts(ctx, k8sClientset, fx.ns(), pod)
+		if err == nil && abrupt == framework.AbruptCrash {
+			err = framework.CrashRedis(ctx, fx.ns(), pod)
+		} else if err == nil {
+			err = framework.OOMKillRedis(ctx, k8sClientset, fx.ns(), pod)
+		}
+	case framework.AbruptPartition:
+		f.partition = fx.partition(pod)
+	default:
+		f.uid, err = framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), pod)
+	}
+	Expect(err).NotTo(HaveOccurred(), "injecting %s on %s", abruptName(abrupt), pod)
+	return f
+}
+
+func abruptName(kind framework.AbruptKind) string {
+	if kind == "" {
+		return "a deletion"
+	}
+	return string(kind)
+}
+
+// partition cuts a pod off from the other Redis pods and requires the rest of the cluster to notice:
+// some other node must flag it as failing while the partition lasts, which proves the fault was
+// really injected.
+func (fx *replicatedFixture) partition(pod string) *framework.PartitionHandle {
+	GinkgoHelper()
+	Expect(fx.partitionPossible()).To(BeTrue(), "the partition is not possible: the spec must check it first")
+	victim, ok := fx.topology().Pod(pod)
+	Expect(ok).To(BeTrue(), "%s is not part of the topology", pod)
+	peers, err := framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, pod)
+	Expect(err).NotTo(HaveOccurred())
+	uid, err := framework.PodUID(ctx, k8sClientset, fx.ns(), pod)
+	Expect(err).NotTo(HaveOccurred())
+	since := time.Now()
+	h, err := framework.PartitionPod(ctx, k8sClientset, fx.ns(), pod, framework.GetK6Image(), peers,
+		fx.partitionDuration())
+	Expect(err).NotTo(HaveOccurred(), "partitioning %s", pod)
+
+	// The flag is in the view of the other nodes only until Robin forgets the failed node, which on an
+	// ephemeral cluster is a second after it is flagged: the log of the nodes keeps it. When the pod is
+	// replaced or reset meanwhile (an upgrade recycles and frees its pods) the partition goes with it, or the node
+	// has another identity than the one the others would flag, and there is nothing to prove.
+	Eventually(func(g Gomega) {
+		now, err := framework.PodUID(ctx, k8sClientset, fx.ns(), pod)
+		if apierrors.IsNotFound(err) || (err == nil && now != uid) {
+			return
+		}
+		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
+		g.Expect(err).NotTo(HaveOccurred())
+		if now, ok := t.Pod(pod); ok && now.Myself.ID != victim.Myself.ID {
+			return // Robin reset the node (an upgrade frees its pods) and it has a new identity: nothing to see
+		}
+		failing := false
+		var others []string
+		for _, p := range t.Pods {
+			if p.Pod == pod {
+				continue
+			}
+			others = append(others, p.Pod)
+			for _, n := range p.Nodes {
+				failing = failing || (n.ID == victim.Myself.ID && strings.Contains(n.Flags, "fail"))
+			}
+		}
+		failing = failing || framework.NodeMarkedFailing(ctx, k8sClientset, fx.ns(), others, since, victim.Myself.ID)
+		g.Expect(failing).To(BeTrue(), "no other node flags %s as failing: the partition has no effect", pod)
+	}, fx.partitionDuration(), 2*time.Second).Should(Succeed())
+	return h
+}
+
+// awaitFaults waits until the faults are over: a deleted or killed pod has a Ready replacement, a
+// crashed or OOM killed container was restarted (and died the way the fault says it did), and a
+// partition was lifted.
+func (fx *replicatedFixture) awaitFaults(faults []injected) {
+	GinkgoHelper()
+	for _, f := range faults {
+		switch f.abrupt {
+		case framework.AbruptCrash, framework.AbruptOOM:
+			end, err := framework.WaitRedisRestarted(ctx, k8sClientset, fx.ns(), f.pod, f.restarts, podReplaceBudget)
+			Expect(err).NotTo(HaveOccurred())
+			switch {
+			case !end.Known:
+				GinkgoWriter.Printf("NOTE: the kubelet restarted the redis container of %s without reporting how it ended\n",
+					f.pod)
+			case f.abrupt == framework.AbruptOOM:
+				Expect(end.Reason).To(Equal("OOMKilled"), "%s was not killed by the kernel for its memory", f.pod)
+			default:
+				Expect(end.ExitCode).NotTo(BeZero(), "%s ended cleanly: it did not crash", f.pod)
+			}
+		case framework.AbruptPartition:
+			Expect(f.partition.Wait(ctx, fx.partitionDuration()+2*time.Minute)).To(Succeed())
+		default:
+			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), f.pod, f.uid, podReplaceBudget)).To(Succeed())
+		}
 	}
 }
 
