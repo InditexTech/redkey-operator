@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -333,13 +334,14 @@ func expectNoSlotOwnerDown(probe *e2e.FailProbe, operation string) {
 const (
 	knownIssueLabel  = "known-issue"
 	replicaWipeLabel = "robin-99"
-	partitionLabel   = "robin-101"
+	partitionLabel   = "robin-103"
 )
 
 var knownIssues = map[string]string{
 	replicaWipeLabel: "redkey-robin#99: the replica of an ephemeral primary restarted in place is emptied " +
 		"before it is promoted",
-	partitionLabel: "redkey-robin#101: membership healing forgets a node that is only partitioned",
+	partitionLabel: "redkey-robin#103: the Rolling N+1 upgrade waits for ever when the shard it is moving ends up " +
+		"served by a pod outside the step",
 }
 
 // replicaWipe labels a spec that hits redkey-robin#99 when the fault restarts the Redis container of a
@@ -503,8 +505,9 @@ func planFault(rng *rand.Rand, t *e2e.Topology, kind int) faultPlan {
 }
 
 // partitionIssue reports whether the soak of this cluster must not draw partitions because of
-// redkey-robin#101: on an ephemeral cluster Robin forgets the partitioned node as if its pod had been
-// recreated, and the faults that follow it before it is met again can lose a shard.
+// redkey-robin#103: on an ephemeral cluster, a partition of a primary while an upgrade runs, with the
+// faults that follow it, can leave the shard being moved served by a pod outside the step, and the
+// upgrade waits for ever.
 func (fx *replicatedFixture) partitionIssue(kind int) bool {
 	return !fx.persistent && !framework.RunKnownIssue(partitionLabel) &&
 		abruptFaults[kind-faultKinds].kind == framework.AbruptPartition
@@ -623,14 +626,21 @@ func (fx *replicatedFixture) partition(pod string) *framework.PartitionHandle {
 	Expect(ok).To(BeTrue(), "%s is not part of the topology", pod)
 	peers, err := framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, pod)
 	Expect(err).NotTo(HaveOccurred())
+	uid, err := framework.PodUID(ctx, k8sClientset, fx.ns(), pod)
+	Expect(err).NotTo(HaveOccurred())
 	since := time.Now()
 	h, err := framework.PartitionPod(ctx, k8sClientset, fx.ns(), pod, framework.GetK6Image(), peers,
 		fx.partitionDuration())
 	Expect(err).NotTo(HaveOccurred(), "partitioning %s", pod)
 
 	// The flag is in the view of the other nodes only until Robin forgets the failed node, which on an
-	// ephemeral cluster is a second after it is flagged: the log of the nodes keeps it.
+	// ephemeral cluster is a second after it is flagged: the log of the nodes keeps it. When the pod is
+	// replaced meanwhile (an upgrade recycles it) the partition goes with it and there is nothing to prove.
 	Eventually(func(g Gomega) {
+		now, err := framework.PodUID(ctx, k8sClientset, fx.ns(), pod)
+		if apierrors.IsNotFound(err) || (err == nil && now != uid) {
+			return
+		}
 		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
 		g.Expect(err).NotTo(HaveOccurred())
 		failing := false

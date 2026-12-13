@@ -83,11 +83,11 @@ func TestRunKnownIssue(t *testing.T) {
 		t.Fatal("known issues are skipped by default")
 	}
 	t.Setenv(EnvKnownIssues, "run")
-	if !RunKnownIssue("robin-99") || !RunKnownIssue("robin-101") {
+	if !RunKnownIssue("robin-99") || !RunKnownIssue("robin-103") {
 		t.Fatal("run includes every known issue")
 	}
-	t.Setenv(EnvKnownIssues, "robin-101, other")
-	if RunKnownIssue("robin-99") || !RunKnownIssue("robin-101") {
+	t.Setenv(EnvKnownIssues, "robin-103, other")
+	if RunKnownIssue("robin-99") || !RunKnownIssue("robin-103") {
 		t.Fatal("a list includes only the issues in it")
 	}
 }

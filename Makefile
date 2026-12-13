@@ -383,7 +383,7 @@ K6_IMG ?= localhost:$(REGISTRY_PORT)/redkey-k6:dev
 # CHAOS_DISRUPTION_REBALANCE_INTERVAL: slower cadence in seconds used while only a slot rebalance is pending (default 120).
 # CHAOS_CLIENT_LIMITS: what a spec does when the client probe saw more than its limits: enforce (default), warn or off.
 # CHAOS_CLIENT_LIMITS_FACTOR: multiplies every client limit, for a runner slower than the one they were calibrated on (default 1).
-# CHAOS_KNOWN_ISSUES: set to run (or to a comma-separated list of issue labels, e.g. robin-101) to also run the specs that hit a known defect of Robin, which are skipped by default.
+# CHAOS_KNOWN_ISSUES: set to run (or to a comma-separated list of issue labels, e.g. robin-103) to also run the specs that hit a known defect of Robin, which are skipped by default.
 CHAOS_ITERATIONS ?=
 CHAOS_SOAK_DURATION ?=
 CHAOS_SEED ?=
