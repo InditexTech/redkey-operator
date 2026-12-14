@@ -404,8 +404,11 @@ Start it from the Actions tab (**Run workflow**, choosing the operator branch in
 from*) or with the GitHub CLI:
 
 ```shell
-# What a release needs: the groups for clusters with replicas, with an hour of soak
-gh workflow run chaos-tests.yml -f label=replicated -f soak-duration=1h
+# What a release needs: the whole suite (the default label), with an hour of soak
+gh workflow run chaos-tests.yml -f soak-duration=1h
+
+# Only the groups for clusters with replicas
+gh workflow run chaos-tests.yml -f label=replicated
 
 # A Robin branch and one group, with a fixed seed
 gh workflow run chaos-tests.yml -f robin-ref=feature/my-branch -f label=upgrade -f seed=1234
@@ -417,7 +420,7 @@ gh workflow run chaos-tests.yml --ref feature/my-operator-branch -f label=abrupt
 | Input | Default | Description |
 | ----- | ------- | ----------- |
 | `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
-| `label` | `replicated` | Ginkgo label filter of the specs to run (`replicated`, `replicated && soak`, `drain`, `abrupt`, ...). |
+| `label` | `chaos` | Ginkgo label filter of the specs to run, combinable with `&&`, `\|\|`, `!` and parentheses (`replicated`, `replicated && soak`, `drain`, `abrupt`, `upgrade && !soak`, ...). Empty runs everything: `chaos` is on every spec, soak and node drains included, and it is what a release needs. `replicated` runs the specs for clusters with replicas only, without the `load` and `topology` scenarios of clusters without them. The labels are `replicated`, `abrupt`, `upgrade`, `ready`, `scale-up`, `scale-down`, `replicas`, `soak`, `drain`, `persistent`, `r2`, `load`, `purge`, `nopurge` and `topology`. `go run github.com/onsi/ginkgo/v2/ginkgo labels ./test/chaos/` lists them, and `Plan` prints them when the filter selects no spec. |
 | `soak-duration` | `20m` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). |
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
 | `client-limits` | `enforce` | `CHAOS_CLIENT_LIMITS`: `enforce`, `warn` or `off`. |
@@ -444,7 +447,10 @@ version, which the Robin pods report in their logs and in `redkey_robin_build_in
 
 The specs of a group run one after the other. A job has 355 minutes (a hosted runner stops at 6
 hours) and the suite 320 minutes of them (`CHAOS_TIMEOUT`); the `soak` job runs two specs, so a
-`soak-duration` above about two and a half hours does not fit.
+`soak-duration` above about two and a half hours does not fit. With the default label the
+`scenarios` job runs 54 specs. A short trial on a runner took about 3 minutes per spec, but the
+whole group has not been timed there: if it does not fit in the 320 minutes, `scenarios` has to be
+split into two jobs (for example the specs for clusters with replicas and the rest).
 
 The limits of the clients were calibrated on a machine with 12 CPUs running four specs at a time,
 and a hosted runner has 4 vCPUs. If a run fails only on `client limits` that the change under test
