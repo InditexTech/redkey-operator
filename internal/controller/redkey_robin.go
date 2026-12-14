@@ -305,6 +305,7 @@ func (r *RedkeyReconciler) ensureRobinDeployment(ctx context.Context, cluster *r
 		// re-add them and the operator would patch again in an endless loop.
 		existing.Annotations = preserveManagedAnnotations(existing.Annotations, desired.Annotations)
 		existing.Spec.Replicas = desired.Spec.Replicas
+		existing.Spec.RevisionHistoryLimit = desired.Spec.RevisionHistoryLimit
 		existing.Spec.Template = desired.Spec.Template
 		if err := r.Patch(ctx, &existing, client.MergeFrom(base)); err != nil {
 			return err
@@ -321,6 +322,7 @@ func (r *RedkeyReconciler) buildDesiredRobinDeployment(cluster *redisv1.Redkey) 
 	deployName := fmt.Sprintf("%s-robin", cluster.Name)
 	saName := fmt.Sprintf("%s-robin", cluster.Name)
 	replicas := int32(1)
+	revisionHistoryLimit := robinRevisionHistoryLimit
 
 	// Base labels (always present, internal — they always win over user input and
 	// double as the Deployment / pod selector labels).
@@ -437,7 +439,8 @@ func (r *RedkeyReconciler) buildDesiredRobinDeployment(cluster *redisv1.Redkey) 
 			Annotations: deployAnnotations,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
+			Replicas:             &replicas,
+			RevisionHistoryLimit: &revisionHistoryLimit,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: robinBaseLabels(cluster),
 			},
@@ -456,6 +459,12 @@ func (r *RedkeyReconciler) buildDesiredRobinDeployment(cluster *redisv1.Redkey) 
 // controller stamps on every Deployment to track its current ReplicaSet
 // revision. It is managed by Kubernetes, not by the operator.
 const deploymentRevisionAnnotation = "deployment.kubernetes.io/revision"
+
+// robinRevisionHistoryLimit is how many old ReplicaSets the Robin Deployment keeps. Kubernetes keeps 10 when
+// the field is not set, and every rollout of Robin (a new image, new resources) leaves one scaled to zero for a
+// rollback, so the clusters pile them up for nothing. Two keep the previous revision available without the tail.
+// spec.robin.template only overrides the pod template, so it is not configurable per Redkey.
+const robinRevisionHistoryLimit int32 = 2
 
 // stripManagedAnnotations returns a copy of annotations without the
 // Kubernetes-managed keys that the operator must not fight over. It returns nil
@@ -495,6 +504,12 @@ func preserveManagedAnnotations(existing, desired map[string]string) map[string]
 func (r *RedkeyReconciler) robinDeploymentNeedsUpdate(existing, desired *appsv1.Deployment) bool {
 	// Check replicas
 	if existing.Spec.Replicas == nil || *existing.Spec.Replicas != *desired.Spec.Replicas {
+		return true
+	}
+
+	// A Deployment created before the operator set the limit has the Kubernetes default (10), which is then
+	// brought down to the desired one. It is not part of the pod template, so changing it restarts nothing.
+	if !equality.Semantic.DeepEqual(existing.Spec.RevisionHistoryLimit, desired.Spec.RevisionHistoryLimit) {
 		return true
 	}
 

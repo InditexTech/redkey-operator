@@ -359,6 +359,56 @@ type getErrClient struct {
 	client.Client
 }
 
+func TestBuildDesiredRobinDeployment_RevisionHistoryLimit(t *testing.T) {
+	s := getScheme()
+	r := &RedkeyReconciler{Scheme: s}
+	cluster := &redisv1.Redkey{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-cluster", Namespace: "production"},
+		Spec:       redisv1.RedkeySpec{Primaries: 3, Robin: redisv1.RobinSpec{Image: "redkey-robin:latest"}},
+	}
+
+	first := r.buildDesiredRobinDeployment(cluster)
+	require.NotNil(t, first.Spec.RevisionHistoryLimit)
+	assert.Equal(t, int32(2), *first.Spec.RevisionHistoryLimit)
+
+	// Each Deployment has its own value: changing one does not change the constant or the next one.
+	*first.Spec.RevisionHistoryLimit = 7
+	second := r.buildDesiredRobinDeployment(cluster)
+	assert.Equal(t, int32(2), *second.Spec.RevisionHistoryLimit)
+}
+
+// A Robin Deployment created before the operator set the limit has the Kubernetes default (10): it is brought down to
+// the limit with one patch, and once it matches nothing is patched again.
+func TestEnsureRobinDeployment_BringsTheKubernetesDefaultDownToTheLimit(t *testing.T) {
+	s := getScheme()
+	fakeClient := fake.NewClientBuilder().WithScheme(s).Build()
+	r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+	ctx := context.Background()
+	cluster := &redisv1.Redkey{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", UID: "some-uid"},
+	}
+	key := types.NamespacedName{Name: "test-cluster-robin", Namespace: "default"}
+
+	require.NoError(t, r.ensureRobinDeployment(ctx, cluster))
+	var deploy appsv1.Deployment
+	require.NoError(t, fakeClient.Get(ctx, key, &deploy))
+	require.NotNil(t, deploy.Spec.RevisionHistoryLimit)
+	assert.Equal(t, int32(2), *deploy.Spec.RevisionHistoryLimit)
+
+	ten := int32(10)
+	deploy.Spec.RevisionHistoryLimit = &ten
+	require.NoError(t, fakeClient.Update(ctx, &deploy))
+	require.NoError(t, r.ensureRobinDeployment(ctx, cluster))
+	require.NoError(t, fakeClient.Get(ctx, key, &deploy))
+	require.NotNil(t, deploy.Spec.RevisionHistoryLimit)
+	assert.Equal(t, int32(2), *deploy.Spec.RevisionHistoryLimit)
+
+	version := deploy.ResourceVersion
+	require.NoError(t, r.ensureRobinDeployment(ctx, cluster))
+	require.NoError(t, fakeClient.Get(ctx, key, &deploy))
+	assert.Equal(t, version, deploy.ResourceVersion, "a Deployment that already matches must not be patched again")
+}
+
 func (c *getErrClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	return errors.New("get error")
 }
@@ -1027,6 +1077,33 @@ func TestRobinDeploymentNeedsUpdate(t *testing.T) {
 		existing.Spec.Replicas = &two
 		desired := baseDeployment()
 		assert.True(t, r.robinDeploymentNeedsUpdate(existing, desired))
+	})
+
+	t.Run("the Kubernetes default revision history limit triggers update", func(t *testing.T) {
+		existing := baseDeployment()
+		ten := int32(10)
+		existing.Spec.RevisionHistoryLimit = &ten
+		desired := baseDeployment()
+		two := int32(2)
+		desired.Spec.RevisionHistoryLimit = &two
+		assert.True(t, r.robinDeploymentNeedsUpdate(existing, desired))
+	})
+
+	t.Run("an unset revision history limit triggers update", func(t *testing.T) {
+		existing := baseDeployment()
+		desired := baseDeployment()
+		two := int32(2)
+		desired.Spec.RevisionHistoryLimit = &two
+		assert.True(t, r.robinDeploymentNeedsUpdate(existing, desired))
+	})
+
+	t.Run("the same revision history limit needs no update", func(t *testing.T) {
+		existing := baseDeployment()
+		desired := baseDeployment()
+		two, alsoTwo := int32(2), int32(2)
+		existing.Spec.RevisionHistoryLimit = &two
+		desired.Spec.RevisionHistoryLimit = &alsoTwo
+		assert.False(t, r.robinDeploymentNeedsUpdate(existing, desired))
 	})
 
 	t.Run("different deployment labels triggers update", func(t *testing.T) {
