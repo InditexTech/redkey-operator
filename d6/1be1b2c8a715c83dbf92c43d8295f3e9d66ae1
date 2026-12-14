@@ -1,0 +1,16 @@
+docs/chaos-testing.md
+  h_daebd220e3f9d7 243,275
+test/chaos/framework/client_limits.go
+  h_daebd220e3f9d7 79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "d61be1b2c8a715c83dbf92c43d8295f3e9d66ae1",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
