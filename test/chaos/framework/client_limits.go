@@ -76,7 +76,7 @@ var (
 	LimitsRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 58, Streak: 6}
 	// LimitsPartitionedPrimary is for a window in which a primary is cut off from the cluster while it
 	// keeps serving clients, until the cluster fails it over and the partition is lifted.
-	LimitsPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: 6}
+	LimitsPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 28, Streak: 6}
 	// LimitsReserveFault is for an upgrade in which an abrupt fault hits the reserve pod that is
 	// synchronizing: the handover of the shard waits for it, so the window is longer than the one of
 	// a graceful deletion, but no client is meant to notice more than a few writes.

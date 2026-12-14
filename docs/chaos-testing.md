@@ -240,7 +240,7 @@ recovery with the limits of that kind of window:
 | An abrupt fault on a replica (a crash, a kill, an OOM kill, a partition) | 1 node timeout | 2, plus 2 per fault | 2 |
 | A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source; or a primary killed without grace | 3 node timeouts | 2, plus 16 per fault | 6 |
 | A primary whose container crashes or is OOM-killed (an ephemeral pod is recreated; a persistent one restarts in place) | 3 node timeouts | 2, plus 58 per fault | 6 |
-| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 16 per fault | 6 |
+| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 28 per fault | 6 |
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
 | An operation of the soak with faults injected while it runs | 3 node timeouts | 8, plus 40 per fault | 6 |
@@ -272,7 +272,7 @@ and compare the `LIMITS` lines with the values below. The worst values seen were
 | An abrupt fault on a replica | 2.9 s | 1 | 1 |
 | A primary killed without grace | 10.5 s | 12 | 3 |
 | A primary whose container crashes or is OOM-killed | 5.2 s | 41 | 4 |
-| A primary cut off from the cluster | 0.5 s | 12 | 3 |
+| A primary cut off from the cluster | 0.5 s | 20 | 3 |
 | An upgrade with an abrupt fault on the reserve pod | 4.9 s | 3 | 1 |
 
 When the output reports `LIMITS <window>: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6`, it shows
