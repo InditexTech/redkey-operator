@@ -22,9 +22,9 @@ on:
         type: string
         default: main
       label:
-        description: "Ginkgo label filter of the specs to run: replicated, 'replicated && soak', drain, ..."
+        description: "Ginkgo label filter, combinable with && || ! and (). Empty runs everything (chaos). Labels: replicated (the specs for clusters with replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, load, purge, nopurge, topology"
         type: string
-        default: replicated
+        default: chaos
       soak-duration:
         description: How long each soak spec runs, as a Go duration (CHAOS_SOAK_DURATION)
         type: string
@@ -100,7 +100,7 @@ jobs:
         echo "robin-sha=${robin_sha}" >> "$GITHUB_OUTPUT"
         echo "Robin ${robin_ref} is ${robin_sha}"
 
-        label="${INPUT_LABEL:-replicated}"
+        label="${INPUT_LABEL:-chaos}"
         label_re='^[A-Za-z0-9 ,&|!()_.:-]+$'
         [[ "${label}" =~ ${label_re} ]] || fail "label is not a Ginkgo label filter: ${label}"
 
@@ -160,7 +160,11 @@ jobs:
         add_group soak "(${label}) && soak && !drain" test-chaos "(${label}) && soak && !drain" false
         add_group drain "(${label}) && drain" test-chaos-drain drain true
 
-        [[ "${matrix}" != '[]' ]] || fail "no spec matches the label filter: ${label}"
+        if [[ "${matrix}" == '[]' ]]; then
+          # Read from the code of the suite, so the list is never out of date. A typo in a label is the usual cause.
+          labels="$(go run github.com/onsi/ginkgo/v2/ginkgo labels ./test/chaos/ 2>/dev/null | sed -nE 's/^chaos: \[(.*)\]$/\1/p' | tr -d '"')"
+          fail "no spec matches the label filter: ${label}. The labels of the suite are: ${labels:-unknown}"
+        fi
         echo "matrix={\"include\":${matrix}}" >> "$GITHUB_OUTPUT"
 
   chaos:
