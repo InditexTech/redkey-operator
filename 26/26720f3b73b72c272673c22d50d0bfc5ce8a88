@@ -1,0 +1,32 @@
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_7ba42a4069220a 409,411
+  s_00d6d1a4b466b8::t_14eedc5ed152f8 450-451
+  s_00d6d1a4b466b8::t_507f8a66c78036 407-408,410
+  s_00d6d1a4b466b8::t_3470a689c5c972 423
+  s_00d6d1a4b466b8::t_c9bbcabe582f7d 452-453
+docs/developer-guide/development-guide.md
+  s_00d6d1a4b466b8::t_c292e841eb95df 142
+  s_00d6d1a4b466b8::t_095c9ad2735738 145
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_b4983dea51b04f 44
+.github/workflows/chaos-tests.yml
+  s_00d6d1a4b466b8::t_c4a0508956dd4d 103
+  s_00d6d1a4b466b8::t_84665b88d34c9e 25,27
+  s_00d6d1a4b466b8::t_dad79ec93953b1 163-167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "2626720f3b73b72c272673c22d50d0bfc5ce8a88",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
