@@ -383,6 +383,8 @@ K6_IMG ?= localhost:$(REGISTRY_PORT)/redkey-k6:dev
 # CHAOS_DISRUPTION_REBALANCE_INTERVAL: slower cadence in seconds used while only a slot rebalance is pending (default 120).
 # CHAOS_CLIENT_LIMITS: what a spec does when the client probe saw more than its limits: enforce (default), warn or off.
 # CHAOS_CLIENT_LIMITS_FACTOR: multiplies every client limit, for a runner slower than the one they were calibrated on (default 1).
+# CHAOS_TIMEOUT: bounds the whole Ginkgo run, as a Go duration (default 180m in one process, 120m in parallel).
+#   Raise it when the soak runs for hours.
 CHAOS_ITERATIONS ?=
 CHAOS_SOAK_DURATION ?=
 CHAOS_SEED ?=
@@ -392,6 +394,7 @@ CHAOS_DISRUPTION_INTERVAL ?=
 CHAOS_DISRUPTION_REBALANCE_INTERVAL ?=
 CHAOS_CLIENT_LIMITS ?=
 CHAOS_CLIENT_LIMITS_FACTOR ?=
+CHAOS_TIMEOUT ?=
 
 # CHAOS_ENV collects all chaos env vars that are set, to forward them to the test process.
 CHAOS_ENV = IMAGE_OPERATOR=$(IMAGE_OPERATOR) IMAGE_ROBIN=$(IMAGE_ROBIN) K6_IMG=$(K6_IMG)
@@ -423,13 +426,13 @@ test-chaos: manifests generate fmt vet setup-test-chaos kind kustomize k6-build 
 ifeq ($(TEST_PARALLEL_PROCESS),1)
 	$(CHAOS_ENV) go test ./test/chaos/ -v -ginkgo.v \
 		$(if $(LABEL),-ginkgo.label-filter='$(LABEL)',) \
-		-ginkgo.timeout=180m \
-		-timeout 180m
+		-ginkgo.timeout=$(or $(CHAOS_TIMEOUT),180m) \
+		-timeout $(or $(CHAOS_TIMEOUT),180m)
 else
 	$(CHAOS_ENV) go run github.com/onsi/ginkgo/v2/ginkgo \
 		-v -procs=$(TEST_PARALLEL_PROCESS) \
 		$(if $(LABEL),--label-filter='$(LABEL)',) \
-		--timeout=120m \
+		--timeout=$(or $(CHAOS_TIMEOUT),120m) \
 		./test/chaos/
 endif
 

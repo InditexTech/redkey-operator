@@ -139,6 +139,12 @@ The injected version is reported by `manager --version`, the `redkey_operator_bu
 
 To cut a release, bump `VERSION` in the `Makefile` and create a GitHub release whose tag matches it; the release workflow fails if `make version` does not match the release tag.
 
+Before tagging a release of the Operator or of Robin, run the [`Chaos tests` workflow](../chaos-testing.md#running-it-on-github) with the `replicated` label and a soak of about an hour, against the Robin ref that is going to be released, and check that every job finishes green:
+
+```shell
+gh workflow run chaos-tests.yml --ref main -f robin-ref=<robin ref to release> -f label=replicated -f soak-duration=1h
+```
+
 #### Build and push the Robin image
 
 Robin lives in the sibling `redkey-robin` repository and imports the API types from `redkey-operator`. To build the Robin image from source, keep both repositories checked out side by side:

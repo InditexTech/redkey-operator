@@ -393,6 +393,99 @@ make cleanup-test-chaos-drain  # delete the multi-node Kind cluster of the node 
 The upgrade scenarios move the cluster to `REDIS_IMAGE_UPGRADE` (default `redis:8.10-alpine`), so
 that image must be available to the nodes.
 
+## Running it on GitHub
+
+The `Chaos tests` workflow (`.github/workflows/chaos-tests.yml`) runs the suite on GitHub's hosted
+runners, so anyone with write access can run it, against any Robin branch, tag or commit, without a
+local Kind cluster. It only starts by hand: it takes hours, and the projects change too rarely for a
+scheduled run to find what the checks of a PR have not.
+
+Start it from the Actions tab (**Run workflow**, choosing the operator branch in *Use workflow
+from*) or with the GitHub CLI:
+
+```shell
+# What a release needs: the groups for clusters with replicas, with an hour of soak
+gh workflow run chaos-tests.yml -f label=replicated -f soak-duration=1h
+
+# A Robin branch and one group, with a fixed seed
+gh workflow run chaos-tests.yml -f robin-ref=feature/my-branch -f label=upgrade -f seed=1234
+
+# The operator branch under test is the one the workflow is started from
+gh workflow run chaos-tests.yml --ref feature/my-operator-branch -f label=abrupt
+```
+
+| Input | Default | Description |
+| ----- | ------- | ----------- |
+| `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
+| `label` | `replicated` | Ginkgo label filter of the specs to run (`replicated`, `replicated && soak`, `drain`, `abrupt`, ...). |
+| `soak-duration` | `20m` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). |
+| `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
+| `client-limits` | `enforce` | `CHAOS_CLIENT_LIMITS`: `enforce`, `warn` or `off`. |
+| `limits-factor` | `1` | `CHAOS_CLIENT_LIMITS_FACTOR`. |
+
+A first job, `Plan`, validates the inputs and counts the specs that the label selects (a Ginkgo dry
+run, without a cluster). It starts one job for each group that has specs, each on its own runner and
+cluster, so a group that has none is not run:
+
+| Job | Specs | Cluster |
+| --- | ----- | ------- |
+| `scenarios` | `<label> && !soak && !drain` | Single-node Kind |
+| `soak` | `<label> && soak` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
+| `drain` | `<label> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
+
+Robin is not checked out on the runner. `Plan` resolves `robin-ref` to a commit, and every job builds
+the image with `docker build` from the Robin repository at that commit, giving its Dockerfile the
+operator checkout as the named context it asks for. The code of the Robin ref only runs inside the
+BuildKit sandbox, never on the runner (which could write to the cache of the default branch, and
+CodeQL flags that as cache poisoning), and the three jobs build the same commit even if the branch
+moves meanwhile. This is not `make docker-build` of Robin, which runs all its tests before building,
+so the workflow does not run the tests of Robin: its own CI does. The image gets the commit as its
+version, which the Robin pods report in their logs and in `redkey_robin_build_info`.
+
+The specs of a group run one after the other. A job has 355 minutes (a hosted runner stops at 6
+hours) and the suite 320 minutes of them (`CHAOS_TIMEOUT`); the `soak` job runs two specs, so a
+`soak-duration` above about two and a half hours does not fit.
+
+The limits of the clients were calibrated on a machine with 12 CPUs running four specs at a time,
+and a hosted runner has 4 vCPUs. If a run fails only on `client limits` that the change under test
+cannot explain, start it again with `client-limits=warn` (the summary of the job lists the
+`LIMITS WARNING` lines) or with a `limits-factor` above 1. The other checks, which are about data
+and topology, do not depend on the runner.
+
+### Reading the result
+
+The summary of each job lists the Ginkgo result (`Ran N of M Specs`, the failed specs), the
+operator and Robin commits, the seed, the client limit warnings and, in the drain job, the outcome of
+each second eviction.
+
+When a job fails or is cancelled it uploads the artifact `chaos-<group>-<run id>` (kept for 14 days):
+
+- `ginkgo.log`: the whole Ginkgo output, with the [diagnostics block](#diagnosing-failures) of each
+  failed spec, which ends with the last 200 lines of the k6 load pod (the k6 summary: its progress
+  and the `[K6_ERROR]` lines).
+- `namespaces/<namespace>/`: the namespaces that failed specs left in the cluster (the workflow sets
+  `CHAOS_KEEP_NAMESPACE_ON_FAILED`, so they stay while the following specs run) or that were running
+  when the job was cancelled: `redkey-status.yaml` (the Redkey and RedkeyConfig status),
+  `pods.txt`, `events.txt`, `pods-describe.txt`, `logs/<pod>.log` of the operator, Robin and Redis
+  pods (and `<pod>.previous.log` when a container restarted) and `cluster-nodes/<pod>.txt`, the
+  `CLUSTER NODES` that each Redis node reports.
+- `namespaces/cluster.txt`: the nodes of the Kind cluster.
+
+`test/chaos/collect-artifacts.sh <dir>` writes the same files for the namespaces left in the cluster
+of your `kubectl` context, which is also useful after a local run with
+`CHAOS_KEEP_NAMESPACE_ON_FAILED=true`.
+
+### Changing the workflow
+
+A workflow can only be started by hand when it exists on the default branch. To try a change to it
+before merging, make a throwaway branch (for example `trial/chaos`) and add a `push` trigger
+limited to that branch in the workflow of that branch, so nothing has to be removed from the branch
+of the pull request and the E2E workflow is not run again. With that trigger the inputs are empty
+and their defaults apply (Robin `main`, `enforce`, and the label that the `plan` step falls back
+to), so narrow that label and set `CHAOS_SOAK_DURATION` to a few minutes in the same commit to avoid
+a run of hours. The inputs of `workflow_dispatch` themselves can only be tried once the workflow is
+on the default branch.
+
 ## Environment variables
 
 | Variable | Default | Description |
@@ -407,6 +500,7 @@ that image must be available to the nodes.
 | `CHAOS_K6_VUS` | `10` | Number of k6 virtual users generating load. |
 | `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
 | `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit, for a runner slower than the one they were calibrated on (for example `2`). |
+| `CHAOS_TIMEOUT` | `180m` (`120m` with `TEST_PARALLEL_PROCESS` above 1) | Time limit of the whole Ginkgo run, as a Go duration. Raise it when the soak lasts hours (for example `CHAOS_TIMEOUT=330m`). |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |
@@ -417,7 +511,7 @@ that image must be available to the nodes.
 ## Diagnosing failures
 
 When a spec fails, the suite prints a diagnostics block containing the cluster phase and conditions,
-the pod inventory, and the last log lines of the operator, Redis and Robin pods. Set
+the pod inventory, and the last log lines of the operator, Redis, Robin and k6 pods. Set
 `CHAOS_KEEP_NAMESPACE_ON_FAILED=true` to keep the failed namespace alive and inspect it directly:
 
 ```shell
