@@ -1,0 +1,18 @@
+CHANGELOG.md
+  h_daebd220e3f9d7 44
+internal/controller/redkey_robin.go
+  h_daebd220e3f9d7 308,325,442-443,463-468,510-515
+internal/controller/redkey_robin_test.go
+  h_daebd220e3f9d7 362-411,1082-1108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "adf5e16912b1a36bcaf97c8594548be021745d8d",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
