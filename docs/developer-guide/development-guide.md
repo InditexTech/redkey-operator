@@ -145,6 +145,12 @@ Before tagging a release of the Operator or of Robin, run the [`Chaos tests` wor
 gh workflow run chaos-tests.yml --ref main -f robin-ref=<robin ref to release> -f label=replicated -f soak-duration=1h
 ```
 
+A release of Robin also has to pass the E2E suite, which only runs for the operator on its pull requests: run the [`E2E tests on demand` workflow](#running-the-e2e-suite-on-demand) with the Robin ref that is going to be released.
+
+```shell
+gh workflow run e2e-on-demand.yml --ref main -f robin-ref=<robin ref to release>
+```
+
 #### Build and push the Robin image
 
 Robin lives in the sibling `redkey-robin` repository and imports the API types from `redkey-operator`. To build the Robin image from source, keep both repositories checked out side by side:
@@ -326,22 +332,50 @@ make cleanup-test-e2e
 
 #### GitHub Actions E2E workflow
 
-The `.github/workflows/e2e-tests.yml` workflow in this repository checks out `redkey-operator/` and `redkey-robin/` side by side under `${{ github.workspace }}`. Robin is then built from its own repository with `OPERATOR_DIR=../redkey-operator`.
+The `.github/workflows/e2e-tests.yml` workflow in this repository runs on the pull requests to `main`, except those that only change `docs/`. It checks out `redkey-operator/` and `redkey-robin/` side by side under `${{ github.workspace }}`. Robin is then built from its own repository with `OPERATOR_DIR=../redkey-operator`.
 
 This layout is important: nesting the Robin checkout inside the operator repository breaks `controller-gen paths="./..."` and similar targets because the operator tooling starts scanning the nested Robin module and hits Robin's `replace ../redkey-operator` directive.
 
 When the workflow needs a Robin ref, it resolves it in this order:
 
-1. The `workflow_dispatch` input `robin_ref`.
-2. A line in the pull request body with the form `robin-ref: <ref>`.
-3. A branch in `InditexTech/redkey-robin` with the same name as the operator pull request branch, if it exists.
-4. `main`.
+1. A line in the pull request body with the form `robin-ref: <ref>`.
+2. A branch in `InditexTech/redkey-robin` with the same name as the operator pull request branch, if it exists.
+3. `main`.
 
 To force the workflow to test a specific Robin branch from an operator pull request, add a line like this to the PR body:
 
 ```text
 robin-ref: feature/full-cluster-management
 ```
+
+##### Running the E2E suite on demand
+
+The `E2E tests on demand` workflow (`.github/workflows/e2e-on-demand.yml`) runs the same suite without a pull request in the operator, so a change that only touches Robin can be checked against it by passing its branch. It only starts by hand, from the Actions tab (**Run workflow**, choosing the operator branch in *Use workflow from*) or with the GitHub CLI:
+
+```shell
+# A Robin branch, with the operator of main
+gh workflow run e2e-on-demand.yml -f robin-ref=feature/my-robin-branch
+
+# One area only, in a few minutes, with an operator branch and a Robin tag
+gh workflow run e2e-on-demand.yml --ref feature/my-operator-branch -f robin-ref=0.2.2 -f label=upgrade
+
+# Several labels, and four Ginkgo processes
+gh workflow run e2e-on-demand.yml -f label='health || helm' -f parallel-processes=4
+```
+
+| Input | Default | Description |
+| ----- | ------- | ----------- |
+| `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and that one is built. The operator is the one of the ref the workflow runs from. |
+| `label` | *(empty)* | Ginkgo label filter of the specs to run, combinable with `&&`, `\|\|`, `!` and parentheses (`upgrade`, `scaling`, `health \|\| helm`, `upgrade && !upgrade-disruptions`, ...). Empty runs the whole suite. `go run github.com/onsi/ginkgo/v2/ginkgo labels ./test/e2e/` lists the labels, and `Plan` prints them when the filter selects no spec. |
+| `parallel-processes` | `2` | Ginkgo processes (`TEST_PARALLEL_PROCESS`), from 1 to 99. |
+
+A first job, `Plan`, validates the inputs and counts the specs that the label selects (a Ginkgo dry run, without a cluster), so an unknown label or Robin ref fails before anything is built. The `E2E` job then builds the operator and Robin images, runs `make test-e2e` on a single-node Kind cluster with the same tuning (`E2E_*`) and time limits as the pull request workflow, and deletes the cluster.
+
+Robin is not checked out on the runner. It is built with `docker build` from its repository at the commit that `Plan` resolved, giving its Dockerfile the operator checkout as the named context it asks for. The code of the Robin ref only runs inside the BuildKit sandbox, never on the runner (which could write to the cache of the default branch, and CodeQL flags that as cache poisoning). This is not `make docker-build` of Robin, which runs all its tests before building, so the workflow does not run the tests of Robin: its own CI does. The image gets the commit as its version, which the Robin pods report in their logs and in `redkey_robin_build_info`.
+
+The summary of the job lists the result of Ginkgo, the failed specs and the operator and Robin commits. A failed or cancelled run uploads the artifact `e2e-<run id>` (14 days) with `ginkgo.log`, the whole Ginkgo output without color codes, which includes the debug information that the framework prints for each failed spec.
+
+A workflow can only be started by hand when it exists on the default branch. To try a change to it before merging, make a throwaway branch with a temporary `push` trigger limited to that branch in the workflow of that branch, as described for the [chaos workflow](../chaos-testing.md#changing-the-workflow).
 
 #### Parallel execution
 

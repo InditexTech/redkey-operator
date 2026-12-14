@@ -1,0 +1,232 @@
+# SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL S.A. (INDITEX S.A.)
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs the E2E suite (test/e2e) on demand, from the Actions tab or with
+# `gh workflow run e2e-on-demand.yml`, against any Robin branch, tag or commit and without a pull
+# request in the operator. The operator under test is the ref the workflow is started from
+# (`--ref`). The pull request workflow, e2e-tests.yml, is not changed and keeps running on its own.
+#
+# A plan job validates the inputs, resolves the Robin ref to a commit and checks with a Ginkgo dry
+# run (no cluster) that the label selects some specs, before anything is built.
+name: E2E tests on demand
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      robin-ref:
+        description: Redkey Robin branch, tag or full commit SHA to build
+        type: string
+        default: main
+      label:
+        description: "Ginkgo label filter, combinable with && || ! and (): upgrade, upgrade-swapped-roles, upgrade-disruptions, scaling, scale-down-survivors, scale-to-zero, scale-to-zero-lookahead, pvc-policy, features, auth, health, standalone, hotreload, creation, persistence, validation, operator-resources, helm, resilience, overrides, superseding, robin-changes, lifecycle, manager. Empty runs the whole suite"
+        type: string
+        default: ''
+      parallel-processes:
+        description: Ginkgo processes (TEST_PARALLEL_PROCESS)
+        type: string
+        default: '2'
+
+env:
+  OPERATOR_VERSION: test-e2e
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash -eu -o pipefail {0}
+    outputs:
+      robin-sha: ${{ steps.plan.outputs.robin-sha }}
+      specs: ${{ steps.plan.outputs.specs }}
+
+    steps:
+    - name: Checkout operator code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      with:
+        go-version-file: go.mod
+        cache: true
+
+    - name: Validate the inputs and resolve the Robin ref
+      id: plan
+      env:
+        INPUT_ROBIN_REF: ${{ inputs.robin-ref }}
+        INPUT_LABEL: ${{ inputs.label }}
+        INPUT_PROCESSES: ${{ inputs.parallel-processes || vars.E2E_TEST_PARALLEL_PROCESSES || '2' }}
+      run: |
+        fail() { echo "::error::$1"; exit 1; }
+
+        # The values end up in command lines and in a Makefile recipe, so only the characters they
+        # need are accepted.
+        # Robin is built from its repository at this commit (see the e2e job), so the run builds
+        # exactly that one even if the branch moves while it runs.
+        robin_ref="${INPUT_ROBIN_REF:-main}"
+        robin_url=https://github.com/InditexTech/redkey-robin.git
+        [[ "${robin_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "robin-ref has characters that a ref does not have: ${robin_ref}"
+        if [[ "${robin_ref}" =~ ^[0-9a-f]{40}$ ]]; then
+          robin_sha="${robin_ref}"
+        else
+          # A branch wins over a tag of the same name. For an annotated tag, ^{} is the commit it points to.
+          robin_sha="$(git ls-remote "${robin_url}" "refs/heads/${robin_ref}" "refs/tags/${robin_ref}" "refs/tags/${robin_ref}^{}" \
+            | awk -v b="refs/heads/${robin_ref}" -v t="refs/tags/${robin_ref}" -v p="refs/tags/${robin_ref}^{}" \
+              '$2 == b {branch = $1} $2 == p {peeled = $1} $2 == t {tag = $1} END {print (branch != "" ? branch : (peeled != "" ? peeled : tag))}')"
+          [[ "${robin_sha}" =~ ^[0-9a-f]{40}$ ]] \
+            || fail "robin-ref ${robin_ref} is not a branch or a tag of InditexTech/redkey-robin (a commit has to be its full 40-character SHA)"
+        fi
+        echo "robin-sha=${robin_sha}" >> "$GITHUB_OUTPUT"
+        echo "Robin ${robin_ref} is ${robin_sha}"
+
+        label="${INPUT_LABEL}"
+        label_re='^[A-Za-z0-9 ,&|!()_.:-]+$'
+        [[ -z "${label}" || "${label}" =~ ${label_re} ]] || fail "label is not a Ginkgo label filter: ${label}"
+
+        processes_re='^[1-9][0-9]?$'
+        [[ "${INPUT_PROCESSES}" =~ ${processes_re} ]] || fail "parallel-processes is not a number of processes (1 to 99): ${INPUT_PROCESSES}"
+
+        # Specs that the label selects, counted from the compiled suite without a cluster. The suite only
+        # asks for the two images to exist as variables.
+        label_args=()
+        [[ -z "${label}" ]] || label_args=(-ginkgo.label-filter="${label}")
+        output="$(IMAGE_OPERATOR=dry-run IMAGE_ROBIN=dry-run go test ./test/e2e/ -count=1 -v -ginkgo.dry-run "${label_args[@]}" 2>&1)" || {
+          echo "${output}" >&2
+          fail "the E2E suite does not compile or its dry run failed"
+        }
+        # Ginkgo colors its output even when it is not a terminal.
+        specs="$(sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' <<<"${output}" | sed -nE 's/^Ran ([0-9]+) of [0-9]+ Specs.*/\1/p' | tail -n1)"
+        echo "${specs:-0} specs with \"${label:-all}\""
+        if [[ "${specs:-0}" -eq 0 ]]; then
+          # Read from the code of the suite, so the list is never out of date. A typo in a label is the usual cause.
+          labels="$(go run github.com/onsi/ginkgo/v2/ginkgo labels ./test/e2e/ 2>/dev/null | sed -nE 's/^e2e: \[(.*)\]$/\1/p' | tr -d '"')"
+          fail "no spec matches the label filter: ${label:-all}. The labels of the suite are: ${labels:-unknown}"
+        fi
+        echo "specs=${specs}" >> "$GITHUB_OUTPUT"
+
+        {
+          echo "## Plan"
+          echo
+          echo "- Operator: \`${GITHUB_REF_NAME}\` at \`${GITHUB_SHA:0:12}\`"
+          echo "- Robin: \`${robin_ref}\` at \`${robin_sha:0:12}\`"
+          echo "- Label filter: \`${label:-all}\`, ${specs} specs, ${INPUT_PROCESSES} parallel processes"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+  e2e:
+    name: E2E
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash -eu -o pipefail {0}
+    env:
+      KUBECONFIG: ${{ github.workspace }}/redkey-operator/.kube/config
+      TEST_PARALLEL_PROCESSES: ${{ inputs.parallel-processes || vars.E2E_TEST_PARALLEL_PROCESSES || '2' }}
+
+    steps:
+    - name: Checkout operator code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: redkey-operator
+
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      with:
+        go-version-file: redkey-operator/go.mod
+        cache: true
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@901a10e89ea615cf61f57ac05cecdf23e7de06d8 # v3
+      with:
+        version: v1.33.12
+
+    - name: Build operator image
+      working-directory: redkey-operator
+      run: make docker-build IMG=redkey-operator:${{ env.OPERATOR_VERSION }}
+
+    # Robin is built by Docker from its repository at the commit that the plan resolved, with the
+    # operator checkout as the named context that its Dockerfile asks for, and it is not checked out
+    # here: the code of an arbitrary Robin ref only runs in the BuildKit sandbox and never on the
+    # runner, which could write to the cache of the default branch (CodeQL flags that as cache
+    # poisoning). It is not `make docker-build` of Robin either, which runs all its tests first.
+    # The Dockerfile has the versions of Go and redis-cli as defaults; VERSION is the commit, which
+    # the Robin pods then report in their logs and in redkey_robin_build_info.
+    - name: Build Robin image
+      working-directory: redkey-operator
+      env:
+        ROBIN_SHA: ${{ needs.plan.outputs.robin-sha }}
+      run: |
+        DOCKER_BUILDKIT=1 docker build \
+          --build-context redkey-operator="${GITHUB_WORKSPACE}/redkey-operator" \
+          --build-arg VERSION="${ROBIN_SHA:0:12}" \
+          -t redkey-robin:${{ env.OPERATOR_VERSION }} \
+          "https://github.com/InditexTech/redkey-robin.git#${ROBIN_SHA}"
+
+    - name: Run the E2E specs
+      working-directory: redkey-operator
+      env:
+        E2E_LABEL: ${{ inputs.label }}
+      run: |
+        mkdir -p e2e-artifacts
+        echo "E2E with the label filter \"${E2E_LABEL:-all}\" and ${TEST_PARALLEL_PROCESSES} processes"
+        status=0
+        make test-e2e \
+          LABEL="${E2E_LABEL}" \
+          IMAGE_OPERATOR=redkey-operator:${{ env.OPERATOR_VERSION }} \
+          IMAGE_ROBIN=redkey-robin:${{ env.OPERATOR_VERSION }} \
+          TEST_PARALLEL_PROCESS="${TEST_PARALLEL_PROCESSES}" \
+          GOMAXPROCS="${TEST_PARALLEL_PROCESSES}" \
+          E2E_RECONCILE_INTERVAL=5 \
+          E2E_POLL_INTERVAL=3 \
+          E2E_CREATION_TIMEOUT=420 \
+          E2E_HEALTH_TIMEOUT=420 \
+          E2E_UPGRADE_TIMEOUT=900 \
+          E2E_TIMEOUT=120m \
+          2>&1 | tee e2e-artifacts/ginkgo-raw.log || status=$?
+        # Ginkgo colors its output even when it is not a terminal; the artifact is read as text.
+        sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' e2e-artifacts/ginkgo-raw.log > e2e-artifacts/ginkgo.log
+        rm e2e-artifacts/ginkgo-raw.log
+        exit "${status}"
+
+    - name: Summary
+      if: always()
+      working-directory: redkey-operator
+      env:
+        E2E_LABEL: ${{ inputs.label }}
+        ROBIN_REF: ${{ inputs.robin-ref || 'main' }}
+        ROBIN_SHA: ${{ needs.plan.outputs.robin-sha }}
+        SPECS: ${{ needs.plan.outputs.specs }}
+      run: |
+        log=e2e-artifacts/ginkgo.log
+        {
+          echo "## E2E"
+          echo
+          echo "- Label filter: \`${E2E_LABEL:-all}\` (${SPECS} specs), ${TEST_PARALLEL_PROCESSES} parallel processes"
+          echo "- Operator: \`${GITHUB_REF_NAME}\` at \`$(git rev-parse --short HEAD)\`"
+          echo "- Robin: \`${ROBIN_REF}\` at \`${ROBIN_SHA:0:12}\`"
+          if [[ -f "${log}" ]]; then
+            echo
+            echo '```'
+            grep -aE '^(Ran [0-9]+ of [0-9]+ Specs|SUCCESS!|FAIL!)' "${log}" || echo "The suite did not finish."
+            grep -aE '^\s*\[(FAIL|TIMEDOUT|PANICKED|INTERRUPTED)\]' "${log}" | sort -u | head -n 30 || true
+            echo '```'
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload the Ginkgo output
+      if: failure() || cancelled()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: e2e-${{ github.run_id }}
+        path: redkey-operator/e2e-artifacts
+        retention-days: 14
+        if-no-files-found: warn
+
+    - name: Delete Kind cluster
+      if: always()
+      working-directory: redkey-operator
+      run: make cleanup-test-e2e
