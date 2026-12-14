@@ -469,7 +469,7 @@ When a job fails or is cancelled it uploads the artifact `chaos-<group>-<run id>
   `pods.txt`, `events.txt`, `pods-describe.txt`, `logs/<pod>.log` of the operator, Robin and Redis
   pods (and `<pod>.previous.log` when a container restarted) and `cluster-nodes/<pod>.txt`, the
   `CLUSTER NODES` that each Redis node reports.
-- `cluster.txt`: the nodes of the Kind cluster.
+- `namespaces/cluster.txt`: the nodes of the Kind cluster.
 
 `test/chaos/collect-artifacts.sh <dir>` writes the same files for the namespaces left in the cluster
 of your `kubectl` context, which is also useful after a local run with
