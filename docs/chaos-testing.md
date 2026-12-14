@@ -478,9 +478,13 @@ of your `kubectl` context, which is also useful after a local run with
 ### Changing the workflow
 
 A workflow can only be started by hand when it exists on the default branch. To try a change to it
-before merging, add a `pull_request` trigger in the branch and remove it before the merge. With that
-trigger the inputs are empty and their defaults apply (`replicated`, Robin `main`, `enforce`), so
-narrow the label in the same temporary commit to avoid a run of hours.
+before merging, make a throwaway branch (for example `trial/chaos`) and add a `push` trigger
+limited to that branch in the workflow of that branch, so nothing has to be removed from the branch
+of the pull request and the E2E workflow is not run again. With that trigger the inputs are empty
+and their defaults apply (Robin `main`, `enforce`, and the label that the `plan` step falls back
+to), so narrow that label and set `CHAOS_SOAK_DURATION` to a few minutes in the same commit to avoid
+a run of hours. The inputs of `workflow_dispatch` themselves can only be tried once the workflow is
+on the default branch.
 
 ## Environment variables
 
