@@ -709,5 +709,13 @@ func collectDiagnostics(namespace string) {
 		GinkgoWriter.Printf("Failed to get robin logs: %v\n", lerr)
 	}
 
+	// The k6 Deployment is deleted right after, so this is the only chance to keep what the load saw.
+	GinkgoWriter.Printf("\n--- k6 Pod Logs (last lines) ---\n")
+	if k6Logs, lerr := framework.GetK6Logs(ctx, k8sClientset, namespace); lerr == nil {
+		GinkgoWriter.Printf("%s\n", k6Logs)
+	} else {
+		GinkgoWriter.Printf("Failed to get k6 logs: %v\n", lerr)
+	}
+
 	GinkgoWriter.Printf("=== END DIAGNOSTICS ===\n\n")
 }

@@ -1,0 +1,294 @@
+# SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL S.A. (INDITEX S.A.)
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs the chaos suite (docs/chaos-testing.md) on demand, from the Actions tab or with
+# `gh workflow run chaos-tests.yml`, against any Robin branch, tag or commit. It is never started by
+# a push or a pull request: it takes hours and the PR checks already take about two.
+#
+# A plan job counts the specs that each group would run (Ginkgo dry run, no cluster) and starts only
+# the groups that have any, each on its own runner:
+#   - scenarios: every spec that is neither a soak nor a node drain, on a single-node Kind cluster;
+#   - soak:      the soak specs, alone, so that nothing else competes with them for the CPU;
+#   - drain:     the node drains, on a Kind cluster with 1 control plane and 7 workers.
+name: Chaos tests
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      robin-ref:
+        description: Redkey Robin branch, tag or commit to build
+        type: string
+        default: main
+      label:
+        description: "Ginkgo label filter of the specs to run: replicated, 'replicated && soak', drain, ..."
+        type: string
+        default: replicated
+      soak-duration:
+        description: How long each soak spec runs, as a Go duration (CHAOS_SOAK_DURATION)
+        type: string
+        default: 20m
+      seed:
+        description: Seed of the random faults (CHAOS_SEED). Empty picks one, printed at the start of the run
+        type: string
+        default: ''
+      client-limits:
+        description: What a spec does when the client saw more than its limits (CHAOS_CLIENT_LIMITS)
+        type: choice
+        options: [enforce, warn, off]
+        default: enforce
+      limits-factor:
+        description: Multiplies every client limit (CHAOS_CLIENT_LIMITS_FACTOR), for a slower runner
+        type: string
+        default: '1'
+
+env:
+  OPERATOR_VERSION: test-chaos
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash -eu -o pipefail {0}
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      seed: ${{ steps.plan.outputs.seed }}
+
+    steps:
+    - name: Checkout operator code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      with:
+        go-version-file: go.mod
+        cache: true
+
+    - name: Validate the inputs and choose the groups to run
+      id: plan
+      env:
+        INPUT_ROBIN_REF: ${{ inputs.robin-ref }}
+        INPUT_LABEL: ${{ inputs.label }}
+        INPUT_SOAK: ${{ inputs.soak-duration }}
+        INPUT_SEED: ${{ inputs.seed }}
+        INPUT_FACTOR: ${{ inputs.limits-factor }}
+      run: |
+        fail() { echo "::error::$1"; exit 1; }
+
+        # The values end up in command lines and in a Makefile recipe, so only the characters they
+        # need are accepted.
+        robin_ref="${INPUT_ROBIN_REF:-main}"
+        [[ "${robin_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "robin-ref has characters that a ref does not have: ${robin_ref}"
+        if ! [[ "${robin_ref}" =~ ^[0-9a-f]{7,40}$ ]]; then
+          git ls-remote --exit-code https://github.com/InditexTech/redkey-robin.git "${robin_ref}" >/dev/null \
+            || fail "robin-ref ${robin_ref} is not a branch or a tag of InditexTech/redkey-robin"
+        fi
+
+        label="${INPUT_LABEL:-replicated}"
+        label_re='^[A-Za-z0-9 ,&|!()_.:-]+$'
+        [[ "${label}" =~ ${label_re} ]] || fail "label is not a Ginkgo label filter: ${label}"
+
+        soak_re='^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$'
+        [[ -z "${INPUT_SOAK}" || "${INPUT_SOAK}" =~ ${soak_re} ]] || fail "soak-duration is not a Go duration: ${INPUT_SOAK}"
+
+        factor_re='^[0-9]+(\.[0-9]+)?$'
+        [[ -z "${INPUT_FACTOR}" || "${INPUT_FACTOR}" =~ ${factor_re} ]] || fail "limits-factor is not a number: ${INPUT_FACTOR}"
+
+        seed="${INPUT_SEED}"
+        if [[ -z "${seed}" ]]; then
+          seed="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+        fi
+        [[ "${seed}" =~ ^[0-9]{1,18}$ ]] || fail "seed is not a number: ${seed}"
+        echo "seed=${seed}" >> "$GITHUB_OUTPUT"
+        echo "Chaos seed: ${seed}"
+
+        # Specs that a Ginkgo label filter selects, counted from the compiled suite without a cluster.
+        count_specs() {
+          local output
+          output="$(go test ./test/chaos/ -count=1 -v -ginkgo.dry-run -ginkgo.label-filter="$1" 2>&1)" || {
+            echo "${output}" >&2
+            echo "::error::the chaos suite does not compile or its dry run failed" >&2
+            exit 1
+          }
+          # Ginkgo colors its output even when it is not a terminal.
+          sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' <<<"${output}" | sed -nE 's/^Ran ([0-9]+) of [0-9]+ Specs.*/\1/p' | tail -n1
+        }
+
+        matrix='[]'
+        {
+          echo "## Plan"
+          echo
+          echo "- Seed: \`${seed}\`"
+          echo "- Robin: \`${robin_ref}\`"
+          echo "- Label filter: \`${label}\`"
+          echo
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        # name | filter to count the specs | make target | LABEL given to it. The drain specs all carry the
+        # same labels, so the filter selects all of them or none, and its target sets its own label.
+        add_group() {
+          local name="$1" filter="$2" target="$3" make_label="$4" multinode="$5" specs
+          specs="$(count_specs "${filter}")"
+          echo "${name}: ${specs:-0} specs with \"${filter}\""
+          if [[ "${specs:-0}" -gt 0 ]]; then
+            matrix="$(jq -c --arg name "${name}" --arg target "${target}" --arg label "${make_label}" \
+              --argjson multinode "${multinode}" \
+              '. + [{name: $name, target: $target, label: $label, multinode: $multinode}]' <<<"${matrix}")"
+            echo "- \`${name}\`: ${specs} specs" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- \`${name}\`: no specs, not run" >> "$GITHUB_STEP_SUMMARY"
+          fi
+        }
+
+        add_group scenarios "(${label}) && !soak && !drain" test-chaos "(${label}) && !soak && !drain" false
+        add_group soak "(${label}) && soak && !drain" test-chaos "(${label}) && soak && !drain" false
+        add_group drain "(${label}) && drain" test-chaos-drain drain true
+
+        [[ "${matrix}" != '[]' ]] || fail "no spec matches the label filter: ${label}"
+        echo "matrix={\"include\":${matrix}}" >> "$GITHUB_OUTPUT"
+
+  chaos:
+    name: Chaos (${{ matrix.name }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    # The longest a hosted runner can run is 6 hours; the suite gets what is left after the builds
+    # and the cluster creation, and the rest is for collecting the diagnostics.
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash -eu -o pipefail {0}
+    env:
+      KUBECONFIG: ${{ github.workspace }}/redkey-operator/.kube/config
+      CHAOS_SEED: ${{ needs.plan.outputs.seed }}
+      CHAOS_SOAK_DURATION: ${{ inputs.soak-duration }}
+      CHAOS_CLIENT_LIMITS: ${{ inputs.client-limits }}
+      CHAOS_CLIENT_LIMITS_FACTOR: ${{ inputs.limits-factor }}
+      CHAOS_TIMEOUT: 320m
+      # A failed spec leaves its namespace, which is where the diagnostics are collected from.
+      CHAOS_KEEP_NAMESPACE_ON_FAILED: 'true'
+
+    steps:
+    - name: Checkout operator code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: redkey-operator
+
+    - name: Checkout Robin code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: InditexTech/redkey-robin
+        ref: ${{ inputs.robin-ref || 'main' }}
+        path: redkey-robin
+
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      with:
+        go-version-file: redkey-operator/go.mod
+        cache: true
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@901a10e89ea615cf61f57ac05cecdf23e7de06d8 # v3
+      with:
+        version: v1.33.12
+
+    # Eight Kind nodes need more inotify instances than the runner has by default (128); without
+    # them the kubelets of the workers fail to start.
+    - name: Raise fs.inotify.max_user_instances
+      if: matrix.multinode
+      run: sudo sysctl -w fs.inotify.max_user_instances=512
+
+    - name: Build operator image
+      working-directory: redkey-operator
+      run: make docker-build IMG=redkey-operator:${{ env.OPERATOR_VERSION }}
+
+    - name: Build Robin image
+      working-directory: redkey-robin
+      run: make docker-build IMG=redkey-robin:${{ env.OPERATOR_VERSION }} OPERATOR_DIR=../redkey-operator
+
+    - name: Run the chaos specs
+      working-directory: redkey-operator
+      env:
+        MAKE_TARGET: ${{ matrix.target }}
+        GROUP_LABEL: ${{ matrix.label }}
+      run: |
+        mkdir -p chaos-artifacts
+        echo "Group ${{ matrix.name }}: ${MAKE_TARGET} with the label filter \"${GROUP_LABEL}\""
+        echo "Chaos seed: ${CHAOS_SEED}"
+        status=0
+        make "${MAKE_TARGET}" \
+          LABEL="${GROUP_LABEL}" \
+          IMAGE_OPERATOR=redkey-operator:${{ env.OPERATOR_VERSION }} \
+          IMAGE_ROBIN=redkey-robin:${{ env.OPERATOR_VERSION }} \
+          2>&1 | tee chaos-artifacts/ginkgo-raw.log || status=$?
+        # Ginkgo colors its output even when it is not a terminal; the artifact is read as text.
+        sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' chaos-artifacts/ginkgo-raw.log > chaos-artifacts/ginkgo.log
+        rm chaos-artifacts/ginkgo-raw.log
+        exit "${status}"
+
+    - name: Collect the namespaces left in the cluster
+      if: always()
+      working-directory: redkey-operator
+      run: bash test/chaos/collect-artifacts.sh chaos-artifacts/namespaces
+
+    - name: Summary
+      if: always()
+      working-directory: redkey-operator
+      env:
+        GROUP_LABEL: ${{ matrix.label }}
+        ROBIN_REF: ${{ inputs.robin-ref || 'main' }}
+      run: |
+        log=chaos-artifacts/ginkgo.log
+        {
+          echo "## Chaos (${{ matrix.name }})"
+          echo
+          echo "- Label filter: \`${GROUP_LABEL}\`"
+          echo "- Seed: \`${CHAOS_SEED}\`"
+          echo "- Operator: \`${GITHUB_REF_NAME}\` at \`$(git rev-parse --short HEAD)\`"
+          echo "- Robin: \`${ROBIN_REF}\` at \`$(git -C ../redkey-robin rev-parse --short HEAD)\`"
+          echo "- Soak duration: \`${CHAOS_SOAK_DURATION:-default}\`, client limits: \`${CHAOS_CLIENT_LIMITS}\` x \`${CHAOS_CLIENT_LIMITS_FACTOR}\`"
+          if [[ -f "${log}" ]]; then
+            echo
+            echo '```'
+            grep -aE '^(Ran [0-9]+ of [0-9]+ Specs|SUCCESS!|FAIL!)' "${log}" || echo "The suite did not finish."
+            grep -aE '^\s*\[(FAIL|TIMEDOUT|PANICKED|INTERRUPTED)\]' "${log}" | sort -u | head -n 30 || true
+            echo '```'
+            warnings="$(grep -ac 'LIMITS WARNING' "${log}" || true)"
+            if [[ "${warnings}" -gt 0 ]]; then
+              echo
+              echo "**${warnings} client limit warnings** (the specs did not fail on them):"
+              echo '```'
+              grep -a 'LIMITS WARNING' "${log}" | head -n 30 || true
+              echo '```'
+            fi
+            if grep -aq 'DRAIN second eviction' "${log}"; then
+              echo
+              echo "Node drains:"
+              echo '```'
+              grep -a 'DRAIN second eviction' "${log}"
+              echo '```'
+            fi
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload the diagnostics
+      if: failure() || cancelled()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: chaos-${{ matrix.name }}-${{ github.run_id }}
+        path: redkey-operator/chaos-artifacts
+        retention-days: 14
+        if-no-files-found: warn
+
+    - name: Delete Kind cluster
+      if: always()
+      working-directory: redkey-operator
+      env:
+        CLEANUP_TARGET: ${{ matrix.multinode && 'cleanup-test-chaos-drain' || 'cleanup-test-chaos' }}
+      run: make "${CLEANUP_TARGET}"
