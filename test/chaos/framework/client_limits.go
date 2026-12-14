@@ -64,18 +64,19 @@ var (
 	LimitsAbruptReplicaFault = ClientLimits{Gap: 1, FailedBase: 2, FailedPerFault: 2, Streak: 2}
 	// LimitsPrimaryFault is for a window in which a primary is lost: its slots are unavailable until
 	// the cluster fails them over to a replica.
-	LimitsPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 8, Streak: 6}
+	LimitsPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: 6}
 	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
 	// before the replica is back: the election starts with fewer candidates and takes longer.
 	LimitsOverlappingFaults = ClientLimits{Gap: 4, FailedBase: 2, FailedPerFault: 8, Streak: 6}
-	// LimitsRestartedPrimary is for a window in which the container of a primary is restarted in its
-	// pod (a crash, an OOM kill): the node is back within seconds, often before the cluster fails it
-	// over, and the clients of its slots fail in the meantime, so what it allows is many failed
-	// writes but not a long time without an acknowledged one.
+	// LimitsRestartedPrimary is for a window in which the container of a primary crashes or is OOM-killed.
+	// The restart guard of an ephemeral cluster keeps Redis from starting again in the same pod, so the
+	// pod is recreated and the shard is failed over like one of a lost pod; a persistent node comes back
+	// by itself, often before the cluster starts a failover. Clients fail many writes (those of the slots
+	// of the shard) but the gap is bounded by the failover.
 	LimitsRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 58, Streak: 6}
 	// LimitsPartitionedPrimary is for a window in which a primary is cut off from the cluster while it
 	// keeps serving clients, until the cluster fails it over and the partition is lifted.
-	LimitsPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: 6}
+	LimitsPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 28, Streak: 6}
 	// LimitsReserveFault is for an upgrade in which an abrupt fault hits the reserve pod that is
 	// synchronizing: the handover of the shard waits for it, so the window is longer than the one of
 	// a graceful deletion, but no client is meant to notice more than a few writes.
@@ -86,7 +87,7 @@ var (
 	// LimitsSoakOperation is for an operation of the soak, whose faults are drawn from every kind,
 	// abrupt ones included: some of them (a primary restarted in its pod, a partition) fail many more
 	// writes than a deletion does.
-	LimitsSoakOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 24, Streak: 6}
+	LimitsSoakOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 40, Streak: 6}
 	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
 	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 6}
 )

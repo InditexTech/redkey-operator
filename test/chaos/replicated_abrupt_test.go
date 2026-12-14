@@ -78,8 +78,6 @@ var _ = Describe("Chaos with replicas: abrupt faults on a Ready ephemeral cluste
 		var fx *replicatedFixture
 
 		BeforeEach(func() {
-			fx = nil
-			skipKnownIssues()
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-ab-%d", GinkgoParallelProcess()),
 				framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false))
 		})
@@ -88,7 +86,7 @@ var _ = Describe("Chaos with replicas: abrupt faults on a Ready ephemeral cluste
 
 		for _, kind := range abruptKinds {
 			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, false)), func() { fx.recoverFromAbrupt(kind, false) })
-			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, true)), replicaWipe(kind, true),
+			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, true)),
 				func() { fx.recoverFromAbrupt(kind, true) })
 		}
 
@@ -105,11 +103,7 @@ var _ = Describe("Chaos with replicas: abrupt faults on a Ready ephemeral cluste
 				if abruptFaults[k].kind == framework.AbruptPartition && !fx.partitionPossible() {
 					continue
 				}
-				if fx.knownIssue(faultKinds + k) {
-					GinkgoWriter.Printf("=== Abrupt faults %d/%d: skipped, it hits %s ===\n", i+1, len(order),
-						knownIssues[replicaWipeLabel])
-					continue
-				}
+
 				plan := planFault(rng, fx.topology(), faultKinds+k)
 				GinkgoWriter.Printf("=== Abrupt faults %d/%d: %s %v ===\n", i+1, len(order), plan.desc, plan.victims)
 				start := time.Now()

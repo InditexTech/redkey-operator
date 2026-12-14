@@ -49,9 +49,6 @@ const (
 	// EnvClientLimitsFactor multiplies every client limit (a number greater than 0, e.g. 2), for a
 	// runner that is slower than the one the limits were calibrated on.
 	EnvClientLimitsFactor = "CHAOS_CLIENT_LIMITS_FACTOR"
-	// EnvKnownIssues decides whether the specs that hit a known defect of Robin run: they are skipped
-	// unless it is "run" (all of them) or a comma-separated list of the labels of the issues to run.
-	EnvKnownIssues = "CHAOS_KNOWN_ISSUES"
 )
 
 // Default images and tunables.
@@ -178,16 +175,4 @@ func GetClientLimitsFactor() float64 {
 		}
 	}
 	return 1
-}
-
-// RunKnownIssue reports whether the specs that hit the known defect with the given label must run
-// instead of being skipped: CHAOS_KNOWN_ISSUES is "run" (all of them) or a comma-separated list of labels.
-func RunKnownIssue(label string) bool {
-	for _, v := range strings.Split(os.Getenv(EnvKnownIssues), ",") {
-		v = strings.TrimSpace(v)
-		if strings.EqualFold(v, "run") || (v != "" && v == label) {
-			return true
-		}
-	}
-	return false
 }

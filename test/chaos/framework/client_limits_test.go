@@ -76,18 +76,3 @@ func TestClientLimitsEnvironment(t *testing.T) {
 		t.Fatal("an invalid mode or factor must fall back to the defaults")
 	}
 }
-
-func TestRunKnownIssue(t *testing.T) {
-	t.Setenv(EnvKnownIssues, "")
-	if RunKnownIssue("robin-99") {
-		t.Fatal("known issues are skipped by default")
-	}
-	t.Setenv(EnvKnownIssues, "run")
-	if !RunKnownIssue("robin-99") || !RunKnownIssue("robin-103") {
-		t.Fatal("run includes every known issue")
-	}
-	t.Setenv(EnvKnownIssues, "robin-103, other")
-	if RunKnownIssue("robin-99") || !RunKnownIssue("robin-103") {
-		t.Fatal("a list includes only the issues in it")
-	}
-}

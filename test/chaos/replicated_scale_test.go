@@ -32,8 +32,6 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 		var fx *replicatedFixture
 
 		BeforeEach(func() {
-			fx = nil
-			skipKnownIssues()
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-sd-%d", GinkgoParallelProcess()),
 				framework.ReplicatedClusterOptions(clusterName, "", 4, 1, false))
 			fx.startLoad()
@@ -128,7 +126,7 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 		// surviving ordinal, has to take it over. The primary is lost abruptly as the scale-down starts.
 		for _, kind := range []framework.AbruptKind{framework.AbruptKill, framework.AbruptCrash} {
 			It(fmt.Sprintf("scales down when %s hits a kept shard that is being moved", abruptDesc(kind, true)),
-				Label("abrupt"), replicaWipe(kind, true), func() {
+				Label("abrupt"), func() {
 					start := time.Now()
 					victims := ownersOnRemovedOrdinals(fx)
 					Expect(victims).NotTo(BeEmpty())
@@ -138,7 +136,11 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 					// to wait for but the recovery of the cluster.
 					fx.inject(faultPlan{victims: []string{victims[0]}, abrupt: kind})
 					fx.waitRecovered(abruptDesc(kind, true) + " during a scale-down from 4 to 3 primaries")
-					fx.checkProbe("scale-down with "+abruptDesc(kind, true), start, time.Now(), framework.LimitsOperation, 1)
+					limits := framework.LimitsOperation
+					if kind == framework.AbruptCrash {
+						limits = abruptLimits(kind, true) // the pod is recreated, which costs a failover
+					}
+					fx.checkProbe("scale-down with "+abruptDesc(kind, true), start, time.Now(), limits, 1)
 					fx.finish()
 				})
 		}
@@ -167,8 +169,6 @@ var _ = Describe("Chaos with replicas: scale-up 3 to 4 primaries (ephemeral, 1 r
 		var fx *replicatedFixture
 
 		BeforeEach(func() {
-			fx = nil
-			skipKnownIssues()
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-su-%d", GinkgoParallelProcess()),
 				framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false))
 			fx.startLoad()
@@ -250,7 +250,7 @@ var _ = Describe("Chaos with replicas: scale-up 3 to 4 primaries (ephemeral, 1 r
 			framework.AbruptCrash, framework.AbruptKill, framework.AbruptOOM, framework.AbruptPartition,
 		} {
 			It(fmt.Sprintf("recovers from %s on a migration source during the rebalance", abruptDesc(kind, true)),
-				Label("abrupt"), replicaWipe(kind, true), func() {
+				Label("abrupt"), func() {
 					if kind == framework.AbruptPartition && !fx.partitionPossible() {
 						Skip("the pods cannot be partitioned in this cluster")
 					}

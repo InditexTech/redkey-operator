@@ -95,6 +95,19 @@ type Termination struct {
 // and is Ready, for the kubelet to report how its previous run ended.
 var unreportedTerminationGrace = 15 * time.Second
 
+// RestartGuardAnnotation marks the pods of an ephemeral cluster whose Redis container does not start
+// again when it is restarted in place: the pod is recreated instead.
+const RestartGuardAnnotation = "redkey.inditex.dev/restart-guard"
+
+// RestartGuarded reports whether the pod carries the restart guard.
+func RestartGuarded(ctx context.Context, clientset kubernetes.Interface, namespace, pod string) (bool, error) {
+	p, err := clientset.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	return p.Annotations[RestartGuardAnnotation] == "true", nil
+}
+
 // WaitRedisRestarted waits until the kubelet has restarted the Redis container of a pod more times
 // than before, and the pod is Ready again. It returns how the previous run of the container ended,
 // which proves how the fault killed it. The kubelet does not always report it (the container status

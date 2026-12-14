@@ -7,6 +7,7 @@ package chaos
 import (
 	"fmt"
 	"math/rand"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -87,6 +88,60 @@ var _ = Describe("Chaos with replicas: faults on a Ready ephemeral cluster (3 pr
 			Expect(framework.ScaleOperatorUp(ctx, k8sClientset, fx.ns())).To(Succeed())
 			fx.waitRecovered("a primary lost while Robin was down")
 			fx.checkProbe("primary lost while Robin was down", start, time.Now(), framework.LimitsPrimaryFault, 1)
+
+			taken, found := fx.topology().OwnerOf(shard)
+			Expect(found).To(BeTrue(), "no node serves slots [%s]", shard)
+			Expect(taken.Pod).To(Equal(successor))
+			fx.finish()
+		})
+
+		// With the restart guard, a container restarted in place does not start Redis again: while Robin is
+		// down the pod stays as it is and the replica, which keeps its data, is promoted by Redis alone.
+		It("keeps the data when the container of a primary crashes while Robin and the operator are down", func() {
+			fx.startLoad()
+			t := fx.topology()
+			owner := t.SlotOwners()[1]
+			shard := owner.SlotRange()
+			successor := t.ReplicasOf(owner.Myself.ID)[0].Pod
+
+			By("stopping the operator and Robin")
+			Expect(framework.ScaleOperatorDown(ctx, k8sClientset, fx.ns())).To(Succeed())
+			Expect(framework.ScaleRobinDown(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
+
+			By(fmt.Sprintf("crashing the container of the primary %s with Robin down", owner.Pod))
+			uid, err := framework.PodUID(ctx, k8sClientset, fx.ns(), owner.Pod)
+			Expect(err).NotTo(HaveOccurred())
+			guarded, err := framework.RestartGuarded(ctx, k8sClientset, fx.ns(), owner.Pod)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(guarded).To(BeTrue(), "the pod must carry the restart guard")
+			Expect(framework.CrashRedis(ctx, fx.ns(), owner.Pod)).To(Succeed())
+
+			By("verifying Redis alone promoted the replica")
+			// The topology reads every pod, and the crashed one has no Redis: ask the replica.
+			Eventually(func(g Gomega) {
+				out, _, err := e2e.ExecInPodContext(ctx, fx.ns(), successor, "", "redis-cli cluster nodes | grep myself")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(ContainSubstring("master"), "%s has not taken over the shard yet", successor)
+				for _, slots := range strings.Split(shard, ",") {
+					g.Expect(out).To(ContainSubstring(slots))
+				}
+			}, recoveryTimeout, recoveryPoll).Should(Succeed())
+
+			By("verifying the crashed pod is left as it is, without Redis, while Robin is down")
+			Consistently(func(g Gomega) {
+				now, err := framework.PodUID(ctx, k8sClientset, fx.ns(), owner.Pod)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(now).To(Equal(uid), "the pod was recreated with Robin down")
+				restarts, err := framework.RedisRestarts(ctx, k8sClientset, fx.ns(), owner.Pod)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(restarts).To(BeNumerically(">", 0))
+			}, 45*time.Second, 5*time.Second).Should(Succeed())
+
+			By("starting Robin and the operator again: the pod is recreated")
+			Expect(framework.ScaleRobinUp(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
+			Expect(framework.ScaleOperatorUp(ctx, k8sClientset, fx.ns())).To(Succeed())
+			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), owner.Pod, uid, podReplaceBudget)).To(Succeed())
+			fx.waitRecovered("a primary container crashed while Robin was down")
 
 			taken, found := fx.topology().OwnerOf(shard)
 			Expect(found).To(BeTrue(), "no node serves slots [%s]", shard)
