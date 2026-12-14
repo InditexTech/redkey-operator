@@ -416,7 +416,7 @@ gh workflow run chaos-tests.yml --ref feature/my-operator-branch -f label=abrupt
 
 | Input | Default | Description |
 | ----- | ------- | ----------- |
-| `robin-ref` | `main` | Robin branch, tag or commit that is built and used. The operator is the one of the ref the workflow runs from. |
+| `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
 | `label` | `replicated` | Ginkgo label filter of the specs to run (`replicated`, `replicated && soak`, `drain`, `abrupt`, ...). |
 | `soak-duration` | `20m` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). |
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
@@ -432,6 +432,15 @@ cluster, so a group that has none is not run:
 | `scenarios` | `<label> && !soak && !drain` | Single-node Kind |
 | `soak` | `<label> && soak` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
 | `drain` | `<label> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
+
+Robin is not checked out on the runner. `Plan` resolves `robin-ref` to a commit, and every job builds
+the image with `docker build` from the Robin repository at that commit, giving its Dockerfile the
+operator checkout as the named context it asks for. The code of the Robin ref only runs inside the
+BuildKit sandbox, never on the runner (which could write to the cache of the default branch, and
+CodeQL flags that as cache poisoning), and the three jobs build the same commit even if the branch
+moves meanwhile. This is not `make docker-build` of Robin, which runs all its tests before building,
+so the workflow does not run the tests of Robin: its own CI does. The image gets the commit as its
+version, which the Robin pods report in their logs and in `redkey_robin_build_info`.
 
 The specs of a group run one after the other. A job has 355 minutes (a hosted runner stops at 6
 hours) and the suite 320 minutes of them (`CHAOS_TIMEOUT`); the `soak` job runs two specs, so a

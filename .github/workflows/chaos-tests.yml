@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       robin-ref:
-        description: Redkey Robin branch, tag or commit to build
+        description: Redkey Robin branch, tag or full commit SHA to build
         type: string
         default: main
       label:
@@ -57,6 +57,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       seed: ${{ steps.plan.outputs.seed }}
+      robin-sha: ${{ steps.plan.outputs.robin-sha }}
 
     steps:
     - name: Checkout operator code
@@ -81,12 +82,23 @@ jobs:
 
         # The values end up in command lines and in a Makefile recipe, so only the characters they
         # need are accepted.
+        # Robin is built from its repository at this commit (see the chaos job), so every job builds the
+        # same one even if the branch moves while the groups run.
         robin_ref="${INPUT_ROBIN_REF:-main}"
+        robin_url=https://github.com/InditexTech/redkey-robin.git
         [[ "${robin_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "robin-ref has characters that a ref does not have: ${robin_ref}"
-        if ! [[ "${robin_ref}" =~ ^[0-9a-f]{7,40}$ ]]; then
-          git ls-remote --exit-code https://github.com/InditexTech/redkey-robin.git "${robin_ref}" >/dev/null \
-            || fail "robin-ref ${robin_ref} is not a branch or a tag of InditexTech/redkey-robin"
+        if [[ "${robin_ref}" =~ ^[0-9a-f]{40}$ ]]; then
+          robin_sha="${robin_ref}"
+        else
+          # A branch wins over a tag of the same name. For an annotated tag, ^{} is the commit it points to.
+          robin_sha="$(git ls-remote "${robin_url}" "refs/heads/${robin_ref}" "refs/tags/${robin_ref}" "refs/tags/${robin_ref}^{}" \
+            | awk -v b="refs/heads/${robin_ref}" -v t="refs/tags/${robin_ref}" -v p="refs/tags/${robin_ref}^{}" \
+              '$2 == b {branch = $1} $2 == p {peeled = $1} $2 == t {tag = $1} END {print (branch != "" ? branch : (peeled != "" ? peeled : tag))}')"
+          [[ "${robin_sha}" =~ ^[0-9a-f]{40}$ ]] \
+            || fail "robin-ref ${robin_ref} is not a branch or a tag of InditexTech/redkey-robin (a commit has to be its full 40-character SHA)"
         fi
+        echo "robin-sha=${robin_sha}" >> "$GITHUB_OUTPUT"
+        echo "Robin ${robin_ref} is ${robin_sha}"
 
         label="${INPUT_LABEL:-replicated}"
         label_re='^[A-Za-z0-9 ,&|!()_.:-]+$'
@@ -123,7 +135,7 @@ jobs:
           echo "## Plan"
           echo
           echo "- Seed: \`${seed}\`"
-          echo "- Robin: \`${robin_ref}\`"
+          echo "- Robin: \`${robin_ref}\` at \`${robin_sha:0:12}\`"
           echo "- Label filter: \`${label}\`"
           echo
         } >> "$GITHUB_STEP_SUMMARY"
@@ -180,13 +192,6 @@ jobs:
       with:
         path: redkey-operator
 
-    - name: Checkout Robin code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        repository: InditexTech/redkey-robin
-        ref: ${{ inputs.robin-ref || 'main' }}
-        path: redkey-robin
-
     - name: Set up Go
       uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
       with:
@@ -208,9 +213,23 @@ jobs:
       working-directory: redkey-operator
       run: make docker-build IMG=redkey-operator:${{ env.OPERATOR_VERSION }}
 
+    # Robin is built by Docker from its repository at the commit that the plan resolved, with the
+    # operator checkout as the named context that its Dockerfile asks for, and it is not checked out
+    # here: the code of an arbitrary Robin ref only runs in the BuildKit sandbox and never on the
+    # runner, which could write to the cache of the default branch (CodeQL flags that as cache
+    # poisoning). It is not `make docker-build` of Robin either, which runs all its tests first.
+    # The Dockerfile has the versions of Go and redis-cli as defaults; VERSION is the commit, which
+    # the Robin pods then report in their logs and in redkey_robin_build_info.
     - name: Build Robin image
-      working-directory: redkey-robin
-      run: make docker-build IMG=redkey-robin:${{ env.OPERATOR_VERSION }} OPERATOR_DIR=../redkey-operator
+      working-directory: redkey-operator
+      env:
+        ROBIN_SHA: ${{ needs.plan.outputs.robin-sha }}
+      run: |
+        DOCKER_BUILDKIT=1 docker build \
+          --build-context redkey-operator="${GITHUB_WORKSPACE}/redkey-operator" \
+          --build-arg VERSION="${ROBIN_SHA:0:12}" \
+          -t redkey-robin:${{ env.OPERATOR_VERSION }} \
+          "https://github.com/InditexTech/redkey-robin.git#${ROBIN_SHA}"
 
     - name: Run the chaos specs
       working-directory: redkey-operator
@@ -243,6 +262,7 @@ jobs:
       env:
         GROUP_LABEL: ${{ matrix.label }}
         ROBIN_REF: ${{ inputs.robin-ref || 'main' }}
+        ROBIN_SHA: ${{ needs.plan.outputs.robin-sha }}
       run: |
         log=chaos-artifacts/ginkgo.log
         {
@@ -251,7 +271,7 @@ jobs:
           echo "- Label filter: \`${GROUP_LABEL}\`"
           echo "- Seed: \`${CHAOS_SEED}\`"
           echo "- Operator: \`${GITHUB_REF_NAME}\` at \`$(git rev-parse --short HEAD)\`"
-          echo "- Robin: \`${ROBIN_REF}\` at \`$(git -C ../redkey-robin rev-parse --short HEAD)\`"
+          echo "- Robin: \`${ROBIN_REF}\` at \`${ROBIN_SHA:0:12}\`"
           echo "- Soak duration: \`${CHAOS_SOAK_DURATION:-default}\`, client limits: \`${CHAOS_CLIENT_LIMITS}\` x \`${CHAOS_CLIENT_LIMITS_FACTOR}\`"
           if [[ -f "${log}" ]]; then
             echo
