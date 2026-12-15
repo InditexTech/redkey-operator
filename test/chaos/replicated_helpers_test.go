@@ -45,6 +45,15 @@ const (
 	podReplaceBudget = 5 * time.Minute
 )
 
+// smokeIf labels a spec generated in a loop as part of the smoke level only when it is the
+// representative one of the loop.
+func smokeIf(smoke bool) Labels {
+	if smoke {
+		return Label("smoke")
+	}
+	return Label()
+}
+
 // replicatedFixture is a cluster with replicas under test.
 type replicatedFixture struct {
 	namespace  *corev1.Namespace

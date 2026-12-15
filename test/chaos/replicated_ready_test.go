@@ -35,7 +35,7 @@ var _ = Describe("Chaos with replicas: faults on a Ready ephemeral cluster (3 pr
 
 		AfterEach(func() { fx.teardown() })
 
-		It("recovers a shard when its replica and then its primary are deleted under load", func() {
+		It("recovers a shard when its replica and then its primary are deleted under load", Label("smoke"), func() {
 			fx.startLoad()
 			t := fx.topology()
 			owner := t.SlotOwners()[0]
@@ -181,7 +181,7 @@ var _ = Describe("Chaos with replicas: faults on a Ready persistent cluster (3 p
 
 		AfterEach(func() { fx.teardown() })
 
-		It("recovers a primary and a replica recreated on their volumes", func() {
+		It("recovers a primary and a replica recreated on their volumes", Label("smoke"), func() {
 			fx.startLoad()
 			t := fx.topology()
 			owner := t.SlotOwners()[0]

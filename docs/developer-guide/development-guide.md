@@ -139,7 +139,7 @@ The injected version is reported by `manager --version`, the `redkey_operator_bu
 
 To cut a release, bump `VERSION` in the `Makefile` and create a GitHub release whose tag matches it; the release workflow fails if `make version` does not match the release tag.
 
-Before tagging a release of the Operator or of Robin, run the [`Chaos tests on demand` workflow](../chaos-testing.md#running-it-on-github) at its default level, `full`, which runs every spec (the scenarios, the soak, whose default is an hour, and the node drains) against the Robin ref that is going to be released, and check that every job finishes green:
+Before tagging a release of the Operator or of Robin, run the [`Chaos tests on demand` workflow](../chaos-testing.md#running-it-on-github) at its default level, `full`, which runs every spec (the specs with and without replicas, the soak, whose default is an hour, and the node drains) against the Robin ref that is going to be released, and check that every job finishes green:
 
 ```shell
 gh workflow run chaos-on-demand.yml --ref main -f robin-ref=<robin ref to release>
