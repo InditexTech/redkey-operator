@@ -1,0 +1,53 @@
+test/chaos/framework/operator.go
+  s_00d6d1a4b466b8::t_16cca568151c31 36-37,39-41
+  s_00d6d1a4b466b8::t_68d5ee7b553103 25-27
+test/chaos/helpers_test.go
+  s_00d6d1a4b466b8::t_64c0eb7ea39967 180
+  s_00d6d1a4b466b8::t_1c78a940697daa 171-179,181
+  s_00d6d1a4b466b8::t_b487c566112e9a 169-170
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_3c17a5fbc2fb05 183
+  s_00d6d1a4b466b8::t_605ff4a2fa1dd8 192
+  s_00d6d1a4b466b8::t_de234ce4cf8841 333
+  s_00d6d1a4b466b8::t_0d61a267c6280b 184-191
+test/chaos/framework/controlplane_test.go
+  s_00d6d1a4b466b8::t_ccd42ebdbf7497 62-65
+  s_00d6d1a4b466b8::t_ee8635f67b9113 8,14-15
+  s_00d6d1a4b466b8::t_61985a69f2b4e3 51-53
+  s_00d6d1a4b466b8::t_ce3c64846e18d8 1-7,9-13,16-50,54-61,66,68-70,83,87-88
+  s_00d6d1a4b466b8::t_e9be6a3ce3d28c 67
+  s_00d6d1a4b466b8::t_5b98a93993cf2b 84-85
+  s_00d6d1a4b466b8::t_80eaf283939c14 71-82,86
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_38f97014aacf0c 286-309
+  s_00d6d1a4b466b8::t_f765dab9f0e419 310
+test/chaos/framework/redis_chaos.go
+  s_00d6d1a4b466b8::t_d395f4b01230cc 85-87
+  s_00d6d1a4b466b8::t_6c74b428f98995 62-63,65-67
+test/chaos/framework/controlplane.go
+  s_00d6d1a4b466b8::t_025c2b6dc567f1 1-72,74-91,93-102,106-135,139-172,177,195-198,200-202
+  s_00d6d1a4b466b8::t_4c23602e46e681 173,178-194,199
+  s_00d6d1a4b466b8::t_107f7995927542 174-176
+  s_00d6d1a4b466b8::t_96a9f8d227ac13 103-105
+  s_00d6d1a4b466b8::t_d6c37669b88093 73
+  s_00d6d1a4b466b8::t_f4ab477d747658 92
+  s_00d6d1a4b466b8::t_bfe4bc5b9c6cfc 136-138
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_a938a0afde5580 40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "7256adf15e1afd58ece1f1fe3af80c7c8b47bf6a",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
