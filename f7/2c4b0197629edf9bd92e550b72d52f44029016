@@ -1,0 +1,39 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_2f3dc1716e927c 34
+  s_00d6d1a4b466b8::t_25b4cad24a718a 44
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_fdff71d8859c14 440-441
+  s_00d6d1a4b466b8::t_9ab8d3732e9e20 455-465
+  s_00d6d1a4b466b8::t_d167328a79381e 473-507
+  s_00d6d1a4b466b8::t_09d4b7ec9ea3d4 427-429
+  s_00d6d1a4b466b8::t_3cca915a8df21c 398
+  s_00d6d1a4b466b8::t_2614f7fed6e031 434-436,442-443
+  s_00d6d1a4b466b8::t_9c7d24460e3b4b 407-408,410-412,414-418,421
+  s_00d6d1a4b466b8::t_3dd3889b8d5924 537-539
+.github/workflows/chaos-on-demand.yml
+  s_00d6d1a4b466b8::t_4dfd376220d79a 5-10,17-40,44,47
+  s_00d6d1a4b466b8::t_235596826d8a01 102,109,113-129,140,193
+  s_00d6d1a4b466b8::t_1a2271cf84a8ba 163-164
+  s_00d6d1a4b466b8::t_6908761d3aeb61 85
+  s_00d6d1a4b466b8::t_c327363c516dec 184-185
+  s_00d6d1a4b466b8::t_12602611333620 11-16
+  s_00d6d1a4b466b8::t_b329ee3d472e8b 186-192
+docs/developer-guide/development-guide.md
+  s_00d6d1a4b466b8::t_68572fd7414fa8 142,145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "f72c4b0197629edf9bd92e550b72d52f44029016",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
