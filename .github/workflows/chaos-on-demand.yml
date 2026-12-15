@@ -5,15 +5,17 @@
 # `gh workflow run chaos-on-demand.yml`, against any Robin branch, tag or commit. It is never started
 # by a push or a pull request: it takes hours and the PR checks already take about two.
 #
-# The level says what to run (full, soak or drain) and the optional label narrows it. A plan job
+# The level says what to run (full, smoke, soak or drain) and the optional label narrows it. A plan job
 # counts the specs that each group would run (Ginkgo dry run, no cluster) and starts only the groups
 # that have any, each on its own runner:
-#   - scenarios:  the specs for clusters with replicas that are neither a soak nor a node drain, on a
+#   - replicas:   the specs for clusters with replicas that are neither a soak nor a node drain, on a
 #                 single-node Kind cluster;
 #   - noreplicas: the older scenarios for clusters without replicas, on another single-node cluster, so
 #                 that the two groups of scenarios take about the same time;
 #   - soak:       the soak specs, alone, so that nothing else competes with them for the CPU;
-#   - drain:      the node drains, on a Kind cluster with 1 control plane and 7 workers.
+#   - drain:      the node drains, on a Kind cluster with 1 control plane and 7 workers;
+#   - smoke:      the level of the same name, a handful of representative specs of every area, all on one
+#                 single-node cluster. It is the only group of its level: smoke is not split by replicas.
 name: Chaos tests on demand
 permissions:
   contents: read
@@ -26,12 +28,12 @@ on:
         type: string
         default: main
       level:
-        description: "What to run. full: every spec (scenarios, soak and node drains, each as its own job), what a release needs. soak or drain: only that group"
+        description: "What to run. full: every spec (the replicas, noreplicas, soak and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only that group"
         type: choice
-        options: [full, soak, drain]
+        options: [full, smoke, soak, drain]
         default: full
       label:
-        description: "Optional Ginkgo label filter that narrows the level (level AND label), combinable with && || ! and (). Empty runs the level as it is. Labels: replicated (clusters with replicas), load (older scenarios, clusters without replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, purge, nopurge, topology; chaos is every spec"
+        description: "Optional Ginkgo label filter that narrows the level (level AND label), combinable with && || ! and (). Empty runs the level as it is. Labels: smoke (representative specs), replicated (clusters with replicas), load (older scenarios, clusters without replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, purge, nopurge, topology; chaos is every spec"
         type: string
         default: ''
       soak-duration:
@@ -111,13 +113,15 @@ jobs:
         echo "Robin ${robin_ref} is ${robin_sha}"
 
         # The level is the group of specs to run, and the label, when it is given, narrows it. The result
-        # is one filter, which the groups below split into scenarios, soak and drain.
+        # is one filter, which the groups below split into replicas, noreplicas, soak and drain (or run
+        # as smoke, a single group).
         level="${INPUT_LEVEL:-full}"
         case "${level}" in
           full) level_label=chaos ;;
+          smoke) level_label=smoke ;;
           soak) level_label=soak ;;
           drain) level_label=drain ;;
-          *) fail "level is not one of full, soak or drain: ${level}" ;;
+          *) fail "level is not one of full, smoke, soak or drain: ${level}" ;;
         esac
         label="${INPUT_LABEL}"
         label_re='^[A-Za-z0-9 ,&|!()_.:-]+$'
@@ -181,10 +185,15 @@ jobs:
           fi
         }
 
-        add_group scenarios "(${filter}) && replicated && !soak && !drain" test-chaos "(${filter}) && replicated && !soak && !drain" false
-        add_group noreplicas "(${filter}) && !replicated && !soak && !drain" test-chaos "(${filter}) && !replicated && !soak && !drain" false
-        add_group soak "(${filter}) && soak && !drain" test-chaos "(${filter}) && soak && !drain" false
-        add_group drain "(${filter}) && drain" test-chaos-drain drain true
+        if [[ "${level}" == smoke ]]; then
+          # The smoke specs are few and short: one job, whether they have replicas or not.
+          add_group smoke "${filter}" test-chaos "${filter}" false
+        else
+          add_group replicas "(${filter}) && replicated && !soak && !drain" test-chaos "(${filter}) && replicated && !soak && !drain" false
+          add_group noreplicas "(${filter}) && !replicated && !soak && !drain" test-chaos "(${filter}) && !replicated && !soak && !drain" false
+          add_group soak "(${filter}) && soak && !drain" test-chaos "(${filter}) && soak && !drain" false
+          add_group drain "(${filter}) && drain" test-chaos-drain drain true
+        fi
 
         if [[ "${matrix}" == '[]' ]]; then
           # Read from the code of the suite, so the list is never out of date. A typo in a label is the usual cause.

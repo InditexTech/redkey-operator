@@ -65,7 +65,7 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 			fx.finish()
 		})
 
-		It("resumes after Robin restarts around the failover that moves a kept shard", func() {
+		It("resumes after Robin restarts around the failover that moves a kept shard", Label("smoke"), func() {
 			probe := fx.startFailProbe()
 			start := time.Now()
 			scaleDown()
@@ -225,7 +225,7 @@ var _ = Describe("Chaos with replicas: scale-up 3 to 4 primaries (ephemeral, 1 r
 			fx.finish()
 		})
 
-		It("recovers a migration source deleted during the rebalance", func() {
+		It("recovers a migration source deleted during the rebalance", Label("smoke"), func() {
 			start := time.Now()
 			t, tasks := scaleUpAndWaitForMigration()
 			source := sourcePod(t, tasks)
@@ -321,9 +321,10 @@ var _ = Describe("Chaos with replicas: replicas per primary 1 to 2 to 1 (ephemer
 			fx.finish()
 		}
 
-		It("keeps every key when the primary of ordinal 0 is deleted while the new replica pods start", func() {
-			deleteOrdinalZeroPrimary("the operation is under way", func() bool { return fx.activeSubstatus() != "" })
-		})
+		It("keeps every key when the primary of ordinal 0 is deleted while the new replica pods start",
+			Label("smoke"), func() {
+				deleteOrdinalZeroPrimary("the operation is under way", func() bool { return fx.activeSubstatus() != "" })
+			})
 
 		It("keeps every key when the primary of ordinal 0 is deleted once the new replica pods are up", func() {
 			deleteOrdinalZeroPrimary("the new replica pods are up", func() bool {

@@ -86,7 +86,7 @@ var _ = Describe("Chaos with replicas: abrupt faults on a Ready ephemeral cluste
 
 		for _, kind := range abruptKinds {
 			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, false)), func() { fx.recoverFromAbrupt(kind, false) })
-			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, true)),
+			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, true)), smokeIf(kind == framework.AbruptCrash),
 				func() { fx.recoverFromAbrupt(kind, true) })
 		}
 

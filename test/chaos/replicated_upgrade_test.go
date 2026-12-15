@@ -170,7 +170,8 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 			fx.finish()
 		}
 
-		It("finishes when a reserve pod is deleted while it synchronizes (ephemeral)", func() { reserveFault("", false) })
+		It("finishes when a reserve pod is deleted while it synchronizes (ephemeral)",
+			Label("smoke"), func() { reserveFault("", false) })
 
 		for _, kind := range []framework.AbruptKind{
 			framework.AbruptKill, framework.AbruptCrash, framework.AbruptOOM, framework.AbruptPartition,

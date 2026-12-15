@@ -29,7 +29,7 @@ var _ = Describe("Chaos Under Load (PurgeKeysOnRebalance=true)", Label("chaos", 
 		teardownChaosNamespace(namespace, k6DepName)
 	})
 
-	It("survives continuous scaling and pod deletion while handling traffic", func() {
+	It("survives continuous scaling and pod deletion while handling traffic", Label("smoke"), func() {
 		k6DepName = runScalingChaos(rng, namespace.Name, clusterName, true)
 	})
 

@@ -404,6 +404,9 @@ Start it from the Actions tab (**Run workflow**, choosing the operator branch in
 from*) or with the GitHub CLI:
 
 ```shell
+# A change in Robin or in the operator, quickly: a handful of representative specs, in one job
+gh workflow run chaos-on-demand.yml --ref main -f robin-ref=feature/my-branch -f level=smoke
+
 # What a release needs: every spec, with the default hour of soak and the node drains
 gh workflow run chaos-on-demand.yml --ref main -f robin-ref=<robin ref to release>
 
@@ -424,7 +427,7 @@ gh workflow run chaos-on-demand.yml --ref feature/my-operator-branch -f label=ab
 | Input | Default | Description |
 | ----- | ------- | ----------- |
 | `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
-| `level` | `full` | What to run. `full` is every spec (the scenarios, the soak and the node drains, each as its own job) and is what a release needs; `soak` and `drain` run only that group. |
+| `level` | `full` | What to run. `full` is every spec (the `replicas`, `noreplicas`, `soak` and `drain` jobs, each on its own runner) and is what a release needs; `smoke` is a handful of representative specs in one job; `soak` and `drain` run only that group. |
 | `label` | *(empty)* | Optional Ginkgo label filter that narrows the level (`level && label`), combinable with `&&`, `\|\|`, `!` and parentheses (`upgrade`, `persistent`, `abrupt && !soak`, ...). Empty runs the level as it is. The labels are in [Labels and levels](#labels-and-levels), and `Plan` prints them when the filter selects no spec. |
 | `soak-duration` | `1h` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). The default of the suite itself, for a local `make test-chaos`, stays at 20 minutes. |
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
@@ -437,10 +440,11 @@ has specs, each on its own runner and cluster, so a group that has none is not r
 
 | Job | Specs | Cluster |
 | --- | ----- | ------- |
-| `scenarios` | `<filter> && replicated && !soak && !drain` | Single-node Kind |
+| `replicas` | `<filter> && replicated && !soak && !drain` | Single-node Kind. The specs for clusters with replicas except the soak and the node drains, which have their own job. It is not the `replicas` label, which only selects the 3 specs that change the replicas per primary. |
 | `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
 | `soak` | `<filter> && soak` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
 | `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
+| `smoke` | `<filter>`, with the `smoke` level | Single-node Kind. The only job of the `smoke` level: its specs are few and short, so they are not split by replicas. |
 
 Robin is not checked out on the runner. `Plan` resolves `robin-ref` to a commit, and every job builds
 the image with `docker build` from the Robin repository at that commit, giving its Dockerfile the
@@ -457,7 +461,7 @@ run (one process per job, a soak of 20 minutes per spec): the node drains took 4
 45 minutes, and the 54 other specs, still in a single group, 3 hours and 47 minutes, 4.2 minutes
 each on average. They were not spread evenly: the 43 specs for clusters with replicas took 1 hour and
 45 minutes, and the 11 older ones for clusters without replicas 2 hours, 29 minutes of them a spec
-that failed and waited until its limit (without it, 1 hour and 32 minutes). That is why the scenarios
+that failed and waited until its limit (without it, 1 hour and 32 minutes). That is why the specs
 are split in two jobs by replicas, and the longest job of a full run is the soak: with its default
 hour, its two specs take about 2 hours and 20 minutes (the 20-minute run added about 5 minutes of
 overhead to its 40), so a `soak-duration` above about two and a half hours does not fit. The
@@ -479,6 +483,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
 | Everything | `chaos` | 58 | Every spec. It is what `level=full` runs. |
+| | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
 | Cluster | `replicated` | 47 | Clusters with replicas (one per primary), soak and node drains included. |
 | | `r2` | 1 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
@@ -495,8 +500,13 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 What to run when:
 
+- **A change in Robin or in the operator, to know quickly whether something broke:** `level=smoke`
+  (see below). It does not replace the area of the change: add `label=` to run that area.
 - **A change in one area:** the default level with that label, for example `label=upgrade`. It runs
   only those specs, with no soak and no node drains.
+- **A change in how a cluster without replicas scales or rebalances:** `label=nopurge` (or `load`).
+  The smoke level has one of those specs, with purge; the no-purge ones take 12 to 29 minutes each and
+  are what found the defects of that path.
 - **A release, or a change that touches several areas:** `level=full`, which is every spec, with the
   soak at its default hour and the node drains as their own job.
 - **Only the soak or only the node drains:** `level=soak` or `level=drain`, and a label narrows them,
@@ -504,6 +514,28 @@ What to run when:
 - **Replaying a failure:** the same `seed`, `level` and `label` (the seed is printed at the start of
   every job). A seed only fixes the random faults, so a spec that failed for another reason may not
   fail again.
+
+#### The smoke level
+
+`smoke` is the quick question "does my change break something that chaos catches?": 8 specs, in one job on a
+single-node cluster, without the soak and without the node drains. They are chosen to touch each
+area once, on an ephemeral cluster with one replica unless it says otherwise:
+
+| Area | Spec | Minutes |
+| ---- | ---- | ------- |
+| `ready` | a replica and then its primary are deleted under load | 2.5 |
+| `scale-up` | a migration source is deleted during the rebalance | 2.0 |
+| `scale-down` | Robin restarts around the failover that moves a kept shard | 1.5 |
+| `replicas` | 1 → 2 → 1: the primary of ordinal 0 is deleted while the new replica pods start | 1.6 |
+| `upgrade` | a Rolling N+1 upgrade finishes when a reserve pod is deleted while it synchronizes | 3.5 |
+| `abrupt` | a primary crashes (it also covers the restart guard of the Redis container) | 2.5 |
+| `persistent` | a primary and a replica are recreated on their volumes | 1.8 |
+| `load` | continuous scaling and pod deletion under load, on a cluster without replicas | 5.3 |
+
+The minutes are those measured in the first full run, so the specs take about 21 minutes and the job
+about half an hour with the builds and the cluster. It is a signal, not coverage: an area that the
+change touches deserves its own label, and `full` is still what a release needs. To change what it
+runs, add or remove the `smoke` label of a spec (`smokeIf` does it for a spec generated in a loop).
 
 ### Reading the result
 
