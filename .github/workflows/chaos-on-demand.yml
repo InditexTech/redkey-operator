@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Runs the chaos suite (docs/chaos-testing.md) on demand, from the Actions tab or with
-# `gh workflow run chaos-tests.yml`, against any Robin branch, tag or commit. It is never started by
-# a push or a pull request: it takes hours and the PR checks already take about two.
+# `gh workflow run chaos-on-demand.yml`, against any Robin branch, tag or commit. It is never started
+# by a push or a pull request: it takes hours and the PR checks already take about two.
 #
-# A plan job counts the specs that each group would run (Ginkgo dry run, no cluster) and starts only
-# the groups that have any, each on its own runner:
-#   - scenarios: every spec that is neither a soak nor a node drain, on a single-node Kind cluster;
-#   - soak:      the soak specs, alone, so that nothing else competes with them for the CPU;
-#   - drain:     the node drains, on a Kind cluster with 1 control plane and 7 workers.
-name: Chaos tests
+# The level says what to run (full, soak or drain) and the optional label narrows it. A plan job
+# counts the specs that each group would run (Ginkgo dry run, no cluster) and starts only the groups
+# that have any, each on its own runner:
+#   - scenarios:  the specs for clusters with replicas that are neither a soak nor a node drain, on a
+#                 single-node Kind cluster;
+#   - noreplicas: the older scenarios for clusters without replicas, on another single-node cluster, so
+#                 that the two groups of scenarios take about the same time;
+#   - soak:       the soak specs, alone, so that nothing else competes with them for the CPU;
+#   - drain:      the node drains, on a Kind cluster with 1 control plane and 7 workers.
+name: Chaos tests on demand
 permissions:
   contents: read
 
@@ -21,14 +25,19 @@ on:
         description: Redkey Robin branch, tag or full commit SHA to build
         type: string
         default: main
+      level:
+        description: "What to run. full: every spec (scenarios, soak and node drains, each as its own job), what a release needs. soak or drain: only that group"
+        type: choice
+        options: [full, soak, drain]
+        default: full
       label:
-        description: "Ginkgo label filter, combinable with && || ! and (). Empty runs everything (chaos). Labels: replicated (the specs for clusters with replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, load, purge, nopurge, topology"
+        description: "Optional Ginkgo label filter that narrows the level (level AND label), combinable with && || ! and (). Empty runs the level as it is. Labels: replicated (clusters with replicas), load (older scenarios, clusters without replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, purge, nopurge, topology; chaos is every spec"
         type: string
-        default: chaos
+        default: ''
       soak-duration:
         description: How long each soak spec runs, as a Go duration (CHAOS_SOAK_DURATION)
         type: string
-        default: 20m
+        default: 1h
       seed:
         description: Seed of the random faults (CHAOS_SEED). Empty picks one, printed at the start of the run
         type: string
@@ -73,6 +82,7 @@ jobs:
       id: plan
       env:
         INPUT_ROBIN_REF: ${{ inputs.robin-ref }}
+        INPUT_LEVEL: ${{ inputs.level }}
         INPUT_LABEL: ${{ inputs.label }}
         INPUT_SOAK: ${{ inputs.soak-duration }}
         INPUT_SEED: ${{ inputs.seed }}
@@ -100,9 +110,23 @@ jobs:
         echo "robin-sha=${robin_sha}" >> "$GITHUB_OUTPUT"
         echo "Robin ${robin_ref} is ${robin_sha}"
 
-        label="${INPUT_LABEL:-chaos}"
+        # The level is the group of specs to run, and the label, when it is given, narrows it. The result
+        # is one filter, which the groups below split into scenarios, soak and drain.
+        level="${INPUT_LEVEL:-full}"
+        case "${level}" in
+          full) level_label=chaos ;;
+          soak) level_label=soak ;;
+          drain) level_label=drain ;;
+          *) fail "level is not one of full, soak or drain: ${level}" ;;
+        esac
+        label="${INPUT_LABEL}"
         label_re='^[A-Za-z0-9 ,&|!()_.:-]+$'
-        [[ "${label}" =~ ${label_re} ]] || fail "label is not a Ginkgo label filter: ${label}"
+        [[ -z "${label}" || "${label}" =~ ${label_re} ]] || fail "label is not a Ginkgo label filter: ${label}"
+        if [[ -n "${label}" ]]; then
+          filter="(${level_label}) && (${label})"
+        else
+          filter="${level_label}"
+        fi
 
         soak_re='^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$'
         [[ -z "${INPUT_SOAK}" || "${INPUT_SOAK}" =~ ${soak_re} ]] || fail "soak-duration is not a Go duration: ${INPUT_SOAK}"
@@ -136,7 +160,8 @@ jobs:
           echo
           echo "- Seed: \`${seed}\`"
           echo "- Robin: \`${robin_ref}\` at \`${robin_sha:0:12}\`"
-          echo "- Label filter: \`${label}\`"
+          echo "- Level: \`${level}\`, label: \`${label:-none}\`"
+          echo "- Filter: \`${filter}\`"
           echo
         } >> "$GITHUB_STEP_SUMMARY"
 
@@ -156,14 +181,15 @@ jobs:
           fi
         }
 
-        add_group scenarios "(${label}) && !soak && !drain" test-chaos "(${label}) && !soak && !drain" false
-        add_group soak "(${label}) && soak && !drain" test-chaos "(${label}) && soak && !drain" false
-        add_group drain "(${label}) && drain" test-chaos-drain drain true
+        add_group scenarios "(${filter}) && replicated && !soak && !drain" test-chaos "(${filter}) && replicated && !soak && !drain" false
+        add_group noreplicas "(${filter}) && !replicated && !soak && !drain" test-chaos "(${filter}) && !replicated && !soak && !drain" false
+        add_group soak "(${filter}) && soak && !drain" test-chaos "(${filter}) && soak && !drain" false
+        add_group drain "(${filter}) && drain" test-chaos-drain drain true
 
         if [[ "${matrix}" == '[]' ]]; then
           # Read from the code of the suite, so the list is never out of date. A typo in a label is the usual cause.
           labels="$(go run github.com/onsi/ginkgo/v2/ginkgo labels ./test/chaos/ 2>/dev/null | sed -nE 's/^chaos: \[(.*)\]$/\1/p' | tr -d '"')"
-          fail "no spec matches the label filter: ${label}. The labels of the suite are: ${labels:-unknown}"
+          fail "no spec matches the filter ${filter} (level ${level}, label ${label:-none}). The labels of the suite are: ${labels:-unknown}"
         fi
         echo "matrix={\"include\":${matrix}}" >> "$GITHUB_OUTPUT"
 

@@ -395,7 +395,7 @@ that image must be available to the nodes.
 
 ## Running it on GitHub
 
-The `Chaos tests` workflow (`.github/workflows/chaos-tests.yml`) runs the suite on GitHub's hosted
+The `Chaos tests on demand` workflow (`.github/workflows/chaos-on-demand.yml`) runs the suite on GitHub's hosted
 runners, so anyone with write access can run it, against any Robin branch, tag or commit, without a
 local Kind cluster. It only starts by hand: it takes hours, and the projects change too rarely for a
 scheduled run to find what the checks of a PR have not.
@@ -404,37 +404,43 @@ Start it from the Actions tab (**Run workflow**, choosing the operator branch in
 from*) or with the GitHub CLI:
 
 ```shell
-# What a release needs: the whole suite (the default label), with an hour of soak
-gh workflow run chaos-tests.yml -f soak-duration=1h
+# What a release needs: every spec, with the default hour of soak and the node drains
+gh workflow run chaos-on-demand.yml --ref main -f robin-ref=<robin ref to release>
 
-# Only the groups for clusters with replicas
-gh workflow run chaos-tests.yml -f label=replicated
+# Only the soak (two hours each), or only the node drains
+gh workflow run chaos-on-demand.yml -f level=soak -f soak-duration=2h
+gh workflow run chaos-on-demand.yml -f level=drain
 
-# A Robin branch and one group, with a fixed seed
-gh workflow run chaos-tests.yml -f robin-ref=feature/my-branch -f label=upgrade -f seed=1234
+# The persistent soak only, replayed with a seed
+gh workflow run chaos-on-demand.yml -f level=soak -f label=persistent -f seed=1234
+
+# A Robin branch and one area, without the soak or the drains
+gh workflow run chaos-on-demand.yml -f robin-ref=feature/my-branch -f label=upgrade
 
 # The operator branch under test is the one the workflow is started from
-gh workflow run chaos-tests.yml --ref feature/my-operator-branch -f label=abrupt
+gh workflow run chaos-on-demand.yml --ref feature/my-operator-branch -f label=abrupt
 ```
 
 | Input | Default | Description |
 | ----- | ------- | ----------- |
 | `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
-| `label` | `chaos` | Ginkgo label filter of the specs to run, combinable with `&&`, `\|\|`, `!` and parentheses (`replicated`, `replicated && soak`, `drain`, `abrupt`, `upgrade && !soak`, ...). Empty runs everything: `chaos` is on every spec, soak and node drains included, and it is what a release needs. `replicated` runs the specs for clusters with replicas only, without the `load` and `topology` scenarios of clusters without them. The labels are `replicated`, `abrupt`, `upgrade`, `ready`, `scale-up`, `scale-down`, `replicas`, `soak`, `drain`, `persistent`, `r2`, `load`, `purge`, `nopurge` and `topology`. `go run github.com/onsi/ginkgo/v2/ginkgo labels ./test/chaos/` lists them, and `Plan` prints them when the filter selects no spec. |
-| `soak-duration` | `20m` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). |
+| `level` | `full` | What to run. `full` is every spec (the scenarios, the soak and the node drains, each as its own job) and is what a release needs; `soak` and `drain` run only that group. |
+| `label` | *(empty)* | Optional Ginkgo label filter that narrows the level (`level && label`), combinable with `&&`, `\|\|`, `!` and parentheses (`upgrade`, `persistent`, `abrupt && !soak`, ...). Empty runs the level as it is. The labels are in [Labels and levels](#labels-and-levels), and `Plan` prints them when the filter selects no spec. |
+| `soak-duration` | `1h` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). The default of the suite itself, for a local `make test-chaos`, stays at 20 minutes. |
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
 | `client-limits` | `enforce` | `CHAOS_CLIENT_LIMITS`: `enforce`, `warn` or `off`. |
 | `limits-factor` | `1` | `CHAOS_CLIENT_LIMITS_FACTOR`. |
 
-A first job, `Plan`, validates the inputs and counts the specs that the label selects (a Ginkgo dry
-run, without a cluster). It starts one job for each group that has specs, each on its own runner and
-cluster, so a group that has none is not run:
+A first job, `Plan`, validates the inputs and counts the specs that the filter selects (the level
+narrowed by the label; a Ginkgo dry run, without a cluster). It starts one job for each group that
+has specs, each on its own runner and cluster, so a group that has none is not run:
 
 | Job | Specs | Cluster |
 | --- | ----- | ------- |
-| `scenarios` | `<label> && !soak && !drain` | Single-node Kind |
-| `soak` | `<label> && soak` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
-| `drain` | `<label> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
+| `scenarios` | `<filter> && replicated && !soak && !drain` | Single-node Kind |
+| `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
+| `soak` | `<filter> && soak` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
+| `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
 
 Robin is not checked out on the runner. `Plan` resolves `robin-ref` to a commit, and every job builds
 the image with `docker build` from the Robin repository at that commit, giving its Dockerfile the
@@ -446,17 +452,58 @@ so the workflow does not run the tests of Robin: its own CI does. The image gets
 version, which the Robin pods report in their logs and in `redkey_robin_build_info`.
 
 The specs of a group run one after the other. A job has 355 minutes (a hosted runner stops at 6
-hours) and the suite 320 minutes of them (`CHAOS_TIMEOUT`); the `soak` job runs two specs, so a
-`soak-duration` above about two and a half hours does not fit. With the default label the
-`scenarios` job runs 54 specs. A short trial on a runner took about 3 minutes per spec, but the
-whole group has not been timed there: if it does not fit in the 320 minutes, `scenarios` has to be
-split into two jobs (for example the specs for clusters with replicas and the rest).
+hours) and the suite 320 minutes of them (`CHAOS_TIMEOUT`). Measured on a runner in the first full
+run (one process per job, a soak of 20 minutes per spec): the node drains took 4.5 minutes, the soak
+45 minutes, and the 54 other specs, still in a single group, 3 hours and 47 minutes, 4.2 minutes
+each on average. They were not spread evenly: the 43 specs for clusters with replicas took 1 hour and
+45 minutes, and the 11 older ones for clusters without replicas 2 hours, 29 minutes of them a spec
+that failed and waited until its limit (without it, 1 hour and 32 minutes). That is why the scenarios
+are split in two jobs by replicas, and the longest job of a full run is the soak: with its default
+hour, its two specs take about 2 hours and 20 minutes (the 20-minute run added about 5 minutes of
+overhead to its 40), so a `soak-duration` above about two and a half hours does not fit. The
+expected time of a full run is then about 2 hours and 20 minutes. That is an estimate from the
+measures above, to be confirmed with the next full run.
 
 The limits of the clients were calibrated on a machine with 12 CPUs running four specs at a time,
 and a hosted runner has 4 vCPUs. If a run fails only on `client limits` that the change under test
 cannot explain, start it again with `client-limits=warn` (the summary of the job lists the
 `LIMITS WARNING` lines) or with a `limits-factor` above 1. The other checks, which are about data
 and topology, do not depend on the runner.
+
+### Labels and levels
+
+The `level` input picks the group of specs and the `label` input narrows it. A spec carries several
+labels, so the counts below overlap. `go run github.com/onsi/ginkgo/v2/ginkgo labels ./test/chaos/`
+lists the labels of the suite, and the same filter works locally (`make test-chaos LABEL=...`).
+
+| Axis | Label | Specs | What it selects |
+| ---- | ----- | ----- | --------------- |
+| Everything | `chaos` | 58 | Every spec. It is what `level=full` runs. |
+| Cluster | `replicated` | 47 | Clusters with replicas (one per primary), soak and node drains included. |
+| | `r2` | 1 | Two replicas per primary. |
+| | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
+| | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
+| Area | `ready` | 6 | Faults on a Ready cluster. |
+| | `scale-up` | 6 | A scale-up interrupted by faults. |
+| | `scale-down` | 5 | A scale-down interrupted by faults. |
+| | `replicas` | 3 | Changing the replicas per primary (1 → 2 → 1). |
+| | `upgrade` | 8 | A Rolling N+1 upgrade with faults. |
+| Kind of fault | `abrupt` | 27 | Crash of Redis, kill without grace, OOM and network partition. |
+| Storage | `persistent` | 8 | Clusters with persistent volumes. |
+| Duration | `soak` | 2 | The long runs of faults and operations, on an ephemeral and on a persistent cluster. |
+| Environment | `drain` | 2 | Node drains. They need the Kind cluster with 7 workers, so they run in their own job. |
+
+What to run when:
+
+- **A change in one area:** the default level with that label, for example `label=upgrade`. It runs
+  only those specs, with no soak and no node drains.
+- **A release, or a change that touches several areas:** `level=full`, which is every spec, with the
+  soak at its default hour and the node drains as their own job.
+- **Only the soak or only the node drains:** `level=soak` or `level=drain`, and a label narrows them,
+  for example `level=soak` with `label=persistent` for the persistent soak.
+- **Replaying a failure:** the same `seed`, `level` and `label` (the seed is printed at the start of
+  every job). A seed only fixes the random faults, so a spec that failed for another reason may not
+  fail again.
 
 ### Reading the result
 
@@ -487,10 +534,9 @@ A workflow can only be started by hand when it exists on the default branch. To 
 before merging, make a throwaway branch (for example `trial/chaos`) and add a `push` trigger
 limited to that branch in the workflow of that branch, so nothing has to be removed from the branch
 of the pull request and the E2E workflow is not run again. With that trigger the inputs are empty
-and their defaults apply (Robin `main`, `enforce`, and the label that the `plan` step falls back
-to), so narrow that label and set `CHAOS_SOAK_DURATION` to a few minutes in the same commit to avoid
-a run of hours. The inputs of `workflow_dispatch` themselves can only be tried once the workflow is
-on the default branch.
+and their defaults apply (Robin `main`, level `full`, `enforce`), so narrow the level or the label
+and set `CHAOS_SOAK_DURATION` to a few minutes in the same commit to avoid a run of hours. The inputs
+of `workflow_dispatch` themselves can only be tried once the workflow is on the default branch.
 
 ## Environment variables
 
