@@ -463,10 +463,22 @@ each on average. They were not spread evenly: the 43 specs for clusters with rep
 45 minutes, and the 11 older ones for clusters without replicas 2 hours, 29 minutes of them a spec
 that failed and waited until its limit (without it, 1 hour and 32 minutes). That is why the specs
 are split in two jobs by replicas, and the longest job of a full run is the soak: with its default
-hour, its two specs take about 2 hours and 20 minutes (the 20-minute run added about 5 minutes of
-overhead to its 40), so a `soak-duration` above about two and a half hours does not fit. The
-expected time of a full run is then about 2 hours and 20 minutes. That is an estimate from the
-measures above, to be confirmed with the next full run.
+hour, its two specs take about 2 hours (the 20-minute run added about 5 minutes of overhead to its
+40), so a `soak-duration` above about two and a half hours does not fit.
+
+The second full run, at the default level (a soak of one hour per spec, `client-limits=warn`), took
+**2 hours and 16 minutes** from start to finish, and every job passed:
+
+| Job | Specs | Time of the specs |
+| --- | ----- | ----------------- |
+| `drain` | 2 | 9 minutes |
+| `replicas` | 43 | 1 hour and 46 minutes |
+| `noreplicas` | 11 | 1 hour and 47 minutes (none waited for its limit) |
+| `soak` | 2 | 2 hours and 4 minutes (about 62 minutes each) |
+
+The soak is the job that sets the time, and a job needs about 9 minutes more for the builds and the
+cluster. The soak did not print any `LIMITS WARNING`, so the client limits, calibrated with soaks of
+12 to 25 minutes, held for an hour.
 
 The limits of the clients were calibrated on a machine with 12 CPUs running four specs at a time,
 and a hosted runner has 4 vCPUs. If a run fails only on `client limits` that the change under test
