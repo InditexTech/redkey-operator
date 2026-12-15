@@ -307,6 +307,67 @@ the soak never deletes the last valid copy of a shard: a pod is lost, the shard 
 then can another pod be lost. Faults on different shards can overlap. A round in progress always
 finishes, so the spec can run past the duration, and it fails if it injected fewer than two faults.
 
+#### Soak without replicas (`Label: chaos, soak, persistent`)
+
+The same kind of run for a **persistent cluster without replicas** (3 primaries, `replicasPerPrimary: 0`,
+`soak, persistent` and **not** `replicated`, which means "with replicas"). Such a cluster has no
+failover and a Rolling N+1 upgrade moves each shard through a temporary replica, so it is a different
+code path from the one the soak above covers, and the older `load` scenarios never upgrade it or
+inject faults in the middle of an operation. It runs for `CHAOS_SOAK_DURATION` too, in a job of its
+own (`soak-noreplicas`).
+
+- **Rounds:** faults, scale and upgrade, in a seeded random order (the replicas round does not apply).
+- **Faults:** only primaries can be lost. A primary deleted, alone or with Robin or with the operator,
+  and, for half of the faults, a crash, a kill without grace, an OOM kill or a partition of a primary.
+  A fault is injected **only when every shard is served**: every pod answers, every node reports
+  `cluster_state:ok` and the primaries own the 16 384 slots. So there is never more than one primary
+  lost, and no fault is injected while the previous one is over.
+- **After every fault and every round:** the same checks as the soak with replicas (the Redkey
+  `Ready` and `Healthy`, the roles and the slot ranges, every control key and a client write and
+  read), and the client limits below.
+- **At the end:** every write that the client probe saw acknowledged is still in the cluster
+  (`ACKED: N writes acknowledged, 0 missing` in the output). A persistent cluster must not lose data
+  when a pod is lost: the pod comes back on its volume.
+- **`appendfsync always`.** Without replicas the AOF is the only copy of a shard, and a slot migration
+  leaves the keys it moves only in the AOF of the node that received them. With `everysec` a node killed
+  within a second of receiving them loses keys that their previous owner had already deleted, which is
+  Redis's durability window and not what the soak is looking for. With `always` an acknowledged write
+  survives a crash, so the spec can require all of them.
+
+The client limits of this soak are their own, because a primary that is lost has no failover:
+clients see the writes that fail while its pod is back, and how many depends on how it was lost.
+The probe does not see a long gap, but a few steps of its 5 s timeout and, for a crash, an OOM kill
+or a partition, tens or a hundred writes that fail.
+
+| Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
+| ------ | ------------------------------------------ | ------------------ | --------------- |
+| A primary deleted or killed without grace, alone or with Robin or the operator | 3 node timeouts | 2, plus 16 per fault | 6 |
+| A primary whose container crashes or is OOM-killed | 3 node timeouts | 2, plus 220 per fault | 6 |
+| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 150 per fault | 6 |
+| An operation (a scale or an upgrade) with faults injected while it runs | 3 node timeouts | 40, plus 70 per fault | 6 |
+| A whole soak | 3 node timeouts | 10 % of the writes | 6 |
+
+**Calibration.** Five runs of the spec in `warn` mode on Kind (one node, a soak of 15 minutes, two
+runs at a time, on a development machine with 12 CPUs): 161 faults, 51 operations with faults in them
+and five whole soaks. All five passed, with 58 843 writes acknowledged and none missing, and no window
+used more than 70 % of any limit. As with the other limits, they have not been validated on a hosted
+runner (4 vCPUs), nor with soaks of an hour: run the workflow in `warn` mode the first times. The worst
+values seen were:
+
+| Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
+| ------ | ------------------------------------------ | ------------------ | --------------- |
+| A primary deleted or killed without grace, alone or with Robin or the operator | 5.3 s | 11 | 3 |
+| A primary whose container crashes or is OOM-killed | 2.4 s | 154 (an OOM kill) | 4 |
+| A primary cut off from the cluster | 0.4 s | 101 | 4 |
+| An operation with faults injected while it runs | 5.2 s | 200 (an upgrade with 5 faults) | 4 |
+| A whole soak | 5.3 s | 6.9 % | 4 |
+
+The gaps come in steps of about 5 s, the timeout of the probe's writes.
+
+The cluster without replicas is not meant to be available the way one with replicas is, and this
+soak does not claim otherwise: it checks that the cluster does not get stuck, that every shard comes
+back and that no acknowledged write is lost.
+
 #### Node drains (`Label: chaos, replicated, drain`)
 
 These specs need more than one node, so they run in their own Kind cluster
@@ -369,6 +430,9 @@ make test-chaos LABEL=abrupt
 # Only the soak, for an hour
 make test-chaos LABEL=soak CHAOS_SOAK_DURATION=1h
 
+# Only the soak of the cluster without replicas
+make test-chaos LABEL='soak && !replicated' CHAOS_SOAK_DURATION=15m
+
 # The node drains, in a multi-node Kind cluster created for them
 make test-chaos-drain
 ```
@@ -410,12 +474,15 @@ gh workflow run chaos-on-demand.yml --ref main -f robin-ref=feature/my-branch -f
 # What a release needs: every spec, with the default hour of soak and the node drains
 gh workflow run chaos-on-demand.yml --ref main -f robin-ref=<robin ref to release>
 
-# Only the soak (two hours each), or only the node drains
+# Only the soaks (with and without replicas, two jobs, two hours each), or only the node drains
 gh workflow run chaos-on-demand.yml -f level=soak -f soak-duration=2h
 gh workflow run chaos-on-demand.yml -f level=drain
 
-# The persistent soak only, replayed with a seed
+# The persistent soaks only, replayed with a seed
 gh workflow run chaos-on-demand.yml -f level=soak -f label=persistent -f seed=1234
+
+# The soak of the cluster without replicas only
+gh workflow run chaos-on-demand.yml -f level=soak -f 'label=!replicated'
 
 # A Robin branch and one area, without the soak or the drains
 gh workflow run chaos-on-demand.yml -f robin-ref=feature/my-branch -f label=upgrade
@@ -427,7 +494,7 @@ gh workflow run chaos-on-demand.yml --ref feature/my-operator-branch -f label=ab
 | Input | Default | Description |
 | ----- | ------- | ----------- |
 | `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
-| `level` | `full` | What to run. `full` is every spec (the `replicas`, `noreplicas`, `soak` and `drain` jobs, each on its own runner) and is what a release needs; `smoke` is a handful of representative specs in one job; `soak` and `drain` run only that group. |
+| `level` | `full` | What to run. `full` is every spec (the `replicas`, `noreplicas`, `soak`, `soak-noreplicas` and `drain` jobs, each on its own runner) and is what a release needs; `smoke` is a handful of representative specs in one job; `soak` (the two soak jobs) and `drain` run only that group. |
 | `label` | *(empty)* | Optional Ginkgo label filter that narrows the level (`level && label`), combinable with `&&`, `\|\|`, `!` and parentheses (`upgrade`, `persistent`, `abrupt && !soak`, ...). Empty runs the level as it is. The labels are in [Labels and levels](#labels-and-levels), and `Plan` prints them when the filter selects no spec. |
 | `soak-duration` | `1h` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). The default of the suite itself, for a local `make test-chaos`, stays at 20 minutes. |
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
@@ -442,7 +509,8 @@ has specs, each on its own runner and cluster, so a group that has none is not r
 | --- | ----- | ------- |
 | `replicas` | `<filter> && replicated && !soak && !drain` | Single-node Kind. The specs for clusters with replicas except the soak and the node drains, which have their own job. It is not the `replicas` label, which only selects the 3 specs that change the replicas per primary. |
 | `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
-| `soak` | `<filter> && soak` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
+| `soak` | `<filter> && soak && replicated` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
+| `soak-noreplicas` | `<filter> && soak && !replicated` | Single-node Kind. The [soak without replicas](#soak-without-replicas-label-chaos-soak-persistent), in a job of its own so that the soak job does not take longer and a full run keeps its time. |
 | `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
 | `smoke` | `<filter>`, with the `smoke` level | Single-node Kind. The only job of the `smoke` level: its specs are few and short, so they are not split by replicas. |
 
@@ -480,6 +548,11 @@ The soak is the job that sets the time, and a job needs about 9 minutes more for
 cluster. The soak did not print any `LIMITS WARNING`, so the client limits, calibrated with soaks of
 12 to 25 minutes, held for an hour.
 
+The `soak-noreplicas` job was added after that run. Its spec lasts the soak plus the round in
+progress when the time is up and the setup (between 16 and 19 minutes for a soak of 15), so about
+1 hour and 5 minutes with the default hour, and about 9 minutes more for the job. It runs beside the
+soak job, which is longer, so the time of a full run does not change.
+
 The limits of the clients were calibrated on a machine with 12 CPUs running four specs at a time,
 and a hosted runner has 4 vCPUs. If a run fails only on `client limits` that the change under test
 cannot explain, start it again with `client-limits=warn` (the summary of the job lists the
@@ -494,7 +567,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 58 | Every spec. It is what `level=full` runs. |
+| Everything | `chaos` | 59 | Every spec. It is what `level=full` runs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
 | Cluster | `replicated` | 47 | Clusters with replicas (one per primary), soak and node drains included. |
 | | `r2` | 1 | Two replicas per primary. |
@@ -506,8 +579,8 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | | `replicas` | 3 | Changing the replicas per primary (1 → 2 → 1). |
 | | `upgrade` | 8 | A Rolling N+1 upgrade with faults. |
 | Kind of fault | `abrupt` | 27 | Crash of Redis, kill without grace, OOM and network partition. |
-| Storage | `persistent` | 8 | Clusters with persistent volumes. |
-| Duration | `soak` | 2 | The long runs of faults and operations, on an ephemeral and on a persistent cluster. |
+| Storage | `persistent` | 9 | Clusters with persistent volumes. |
+| Duration | `soak` | 3 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
 | Environment | `drain` | 2 | Node drains. They need the Kind cluster with 7 workers, so they run in their own job. |
 
 What to run when:
@@ -522,7 +595,8 @@ What to run when:
 - **A release, or a change that touches several areas:** `level=full`, which is every spec, with the
   soak at its default hour and the node drains as their own job.
 - **Only the soak or only the node drains:** `level=soak` or `level=drain`, and a label narrows them,
-  for example `level=soak` with `label=persistent` for the persistent soak.
+  for example `level=soak` with `label=persistent` for the persistent soaks, or with `label=!replicated`
+  for the one without replicas.
 - **Replaying a failure:** the same `seed`, `level` and `label` (the seed is printed at the start of
   every job). A seed only fixes the random faults, so a spec that failed for another reason may not
   fail again.
