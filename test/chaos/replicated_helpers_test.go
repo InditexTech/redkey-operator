@@ -70,15 +70,23 @@ type replicatedFixture struct {
 	// partitionChecked and partitionOK record whether the pods can be partitioned (partitionPossible).
 	partitionChecked bool
 	partitionOK      bool
+	// lossy is a cluster whose lost primaries lose their data by design: an ephemeral one without
+	// replicas. Its slots are covered again by an empty node, so the shards do not keep their slot
+	// ranges and the control keys of a lost primary are gone; allowedLoss are the slots whose control
+	// keys may be gone after the window in progress (see expectSurvivors).
+	lossy       bool
+	allowedLoss map[int]bool
 }
 
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
 // the control keys and the ballast, and waits until every replica holds the control keys.
 func newReplicatedFixture(prefix string, opts framework.ClusterOptions) *replicatedFixture {
 	fx := &replicatedFixture{
-		primaries:  int(opts.Primaries),
-		replicas:   int(opts.ReplicasPerPrimary),
-		persistent: opts.Persistent,
+		primaries:   int(opts.Primaries),
+		replicas:    int(opts.ReplicasPerPrimary),
+		persistent:  opts.Persistent,
+		lossy:       !opts.Persistent && opts.ReplicasPerPrimary == 0,
+		allowedLoss: map[int]bool{},
 	}
 	fx.namespace = setupChaosNamespaceWith(prefix, opts)
 
@@ -160,13 +168,77 @@ func (fx *replicatedFixture) waitRecovered(what string) {
 		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(t.Verify(fx.primaries, fx.replicas)).To(Succeed(), "topology: %s", t)
-		if fx.ranges != nil {
+		// The slots of a lost primary of a lossy cluster are covered again by another node.
+		if fx.ranges != nil && !fx.lossy {
 			g.Expect(t.SlotRanges()).To(Equal(fx.ranges), "the slot range of each shard must not change: %s", t)
 		}
 	}, recoveryTimeout, recoveryPoll).Should(Succeed(), "the roles did not recover after %s", what)
 
-	fx.expectControlData()
+	if fx.lossy {
+		fx.expectSurvivors(what)
+	} else {
+		fx.expectControlData()
+	}
 	fx.expectClient(what)
+}
+
+// beginWindow starts the accounting of what a fault or an operation may lose in a lossy cluster.
+func (fx *replicatedFixture) beginWindow() {
+	fx.allowedLoss = map[int]bool{}
+}
+
+// noteLoss records, right after a fault is injected, the slots that its victim may take with it:
+// those it owned when the fault was planned and those that the rest of the cluster says it owns
+// now, which covers a slot handed to it between the two. It does nothing in a cluster that does not
+// lose its data.
+func (fx *replicatedFixture) noteLoss(plan faultPlan) {
+	if !fx.lossy || plan.loss == nil {
+		return
+	}
+	for _, slot := range framework.ExpandSlotRanges(plan.loss.slots) {
+		fx.allowedLoss[slot] = true
+	}
+	out, _, err := e2e.ExecInPodContext(ctx, fx.ns(), plan.loss.peer, "", "redis-cli cluster nodes")
+	if err != nil {
+		GinkgoWriter.Printf("NOTE: cannot read the view of %s to find the slots of %s: %v\n", plan.loss.peer,
+			plan.victims, err)
+		return
+	}
+	for _, n := range e2e.ParseClusterNodes(out) {
+		if n.ID == plan.loss.id {
+			for _, slot := range framework.ExpandSlotRanges(n.OwnedSlots()) {
+				fx.allowedLoss[slot] = true
+			}
+		}
+	}
+}
+
+// expectSurvivors requires, in a lossy cluster, that the only control keys gone are those of the
+// slots of a primary that was lost in the window, and writes the missing ones again so that the next
+// window starts from all of them. A primary that is lost takes its keys with it by design, but no
+// key of a shard that was not hit may disappear.
+func (fx *replicatedFixture) expectSurvivors(what string) {
+	By("verifying that the only control keys gone are those of a lost primary")
+	var missing []string
+	Eventually(func(g Gomega) {
+		var err error
+		missing, err = framework.MissingControlKeys(ctx, k8sClient, fx.ns(), clusterName)
+		g.Expect(err).NotTo(HaveOccurred())
+		var collateral []string
+		for _, key := range missing {
+			if !fx.allowedLoss[framework.KeySlot(key)] {
+				collateral = append(collateral, key)
+			}
+		}
+		g.Expect(collateral).To(BeEmpty(), "control keys gone from slots that no lost primary owned")
+	}, recoveryTimeout, recoveryPoll).Should(Succeed(), "keys of a shard that was not hit were lost after %s", what)
+	GinkgoWriter.Printf("LOST after %s: %d of %d control keys, all in the slots of a lost primary\n", what,
+		len(missing), framework.ControlKeyCount)
+	if len(missing) > 0 {
+		Eventually(func() error {
+			return framework.SeedControlKeys(fx.ns(), clusterName+"-0", framework.ControlKeyCount)
+		}, recoveryTimeout, recoveryPoll).Should(Succeed(), "the control keys could not be written again")
+	}
 }
 
 // expectClient requires a client inside the cluster's network to write and read a key now.
@@ -385,6 +457,17 @@ type faultPlan struct {
 	robin    bool
 	operator bool
 	limits   framework.ClientLimits
+	// loss says what the victim may take with it in a lossy cluster (see noteLoss); nil otherwise.
+	loss *lossInfo
+}
+
+// lossInfo identifies the victim of a fault in a lossy cluster: its node ID, the slots it owned when
+// the fault was planned, and a pod that is not a victim, whose view of the cluster tells what the
+// victim owned right after the fault.
+type lossInfo struct {
+	id    string
+	slots []string
+	peer  string
 }
 
 // linkedReplica returns a replica of the shard that is linked to its primary, preferring it over one
@@ -498,7 +581,26 @@ func (fx *replicatedFixture) planSoakFault(rng *rand.Rand) faultPlan {
 func (fx *replicatedFixture) planFaultNoReplicas(rng *rand.Rand) faultPlan {
 	owners := fx.topology().SlotOwners()
 	victim := owners[rng.Intn(len(owners))]
-	limits := framework.LimitsNoReplicaPrimaryFault
+	plan := fx.drawFaultNoReplicas(rng, victim)
+	if fx.lossy {
+		plan.loss = &lossInfo{id: victim.Myself.ID, slots: victim.Myself.OwnedSlots()}
+		for _, o := range owners {
+			if o.Pod != victim.Pod {
+				plan.loss.peer = o.Pod
+				break
+			}
+		}
+	}
+	return plan
+}
+
+// drawFaultNoReplicas draws the kind of fault that hits the given primary.
+func (fx *replicatedFixture) drawFaultNoReplicas(rng *rand.Rand, victim e2e.RedisPodState) faultPlan {
+	limits, restarted := framework.LimitsNoReplicaPrimaryFault, framework.LimitsNoReplicaRestartedPrimary
+	if fx.lossy {
+		// An ephemeral primary that is lost takes its pod and its data, however it was lost.
+		limits, restarted = framework.LimitsNoReplicaLostPrimary, framework.LimitsNoReplicaLostPrimary
+	}
 	if rng.Intn(2) == 0 {
 		switch rng.Intn(3) {
 		case 0:
@@ -517,7 +619,7 @@ func (fx *replicatedFixture) planFaultNoReplicas(rng *rand.Rand) faultPlan {
 	plan := abruptPlan(kind, victim, "", true)
 	switch kind {
 	case framework.AbruptCrash, framework.AbruptOOM:
-		plan.limits = framework.LimitsNoReplicaRestartedPrimary
+		plan.limits = restarted
 	case framework.AbruptPartition:
 		plan.limits = framework.LimitsNoReplicaPartitionedPrimary
 	default:

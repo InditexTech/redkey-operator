@@ -81,6 +81,15 @@ var _ = Describe("Chaos soak without replicas: persistent cluster (3 primaries, 
 		soakSpec("chaos-soak-np", true, 0)
 	})
 
+// An ephemeral cluster without replicas loses the data of a primary that is lost, by design: a node
+// that comes back has no keys and another node covers its slots again. The spec requires the cluster to
+// converge after every fault and every round, and the control keys that are gone to be only those of
+// the slots of a lost primary (see expectSurvivors).
+var _ = Describe("Chaos soak without replicas: ephemeral cluster (3 primaries, no replica)",
+	Label("chaos", "soak"), func() {
+		soakSpec("chaos-soak-ne", false, 0)
+	})
+
 func soakSpec(prefix string, persistent bool, replicas int32) {
 	var fx *replicatedFixture
 
@@ -94,7 +103,12 @@ func soakSpec(prefix string, persistent bool, replicas int32) {
 
 	AfterEach(func() { fx.teardown() })
 
-	It("stays healthy and keeps its data while faults and operations follow one another under load", func() {
+	title := "stays healthy and keeps its data while faults and operations follow one another under load"
+	if replicas == 0 && !persistent {
+		title = "converges and keeps the data of the shards it does not lose while faults and operations " +
+			"follow one another under load"
+	}
+	It(title, func() {
 		fx.startLoad()
 		// Find out now whether partitions are possible, so they are drawn or not from the start.
 		fx.partitionPossible()
@@ -102,6 +116,9 @@ func soakSpec(prefix string, persistent bool, replicas int32) {
 		seed := chaosSeed + 20
 		if replicas == 0 {
 			seed++
+			if !persistent {
+				seed++
+			}
 		}
 		rng := rand.New(rand.NewSource(seed))
 		GinkgoWriter.Printf("SOAK: duration=%s, seed=%d\n", duration, seed)
@@ -158,30 +175,46 @@ func soakRoundName(kind int) string {
 	}
 }
 
-// operationLimits are the limits of a window in which an operation runs with faults injected, and
-// soakLimits those of a whole soak: a cluster without replicas has no failover, so a client sees a
-// primary that is lost until its pod is back.
-func (fx *replicatedFixture) operationLimits() framework.ClientLimits {
-	if fx.replicas == 0 {
-		return framework.LimitsNoReplicaOperation
+// operationLimits are the limits of a window in which an operation runs with the faults of the given
+// plans injected, and soakLimits those of a whole soak. A cluster without replicas has no failover, so
+// a client sees a primary that is lost until its pod is back, and how many writes fail depends on how
+// it was lost: the allowance is the one of the operation plus what the limits of each fault allow, and
+// not a fixed amount per fault. It also returns the number of faults to log and to count in the window.
+func (fx *replicatedFixture) operationLimits(plans []faultPlan) (framework.ClientLimits, int) {
+	if fx.replicas != 0 {
+		return framework.LimitsSoakOperation, len(plans)
 	}
-	return framework.LimitsSoakOperation
+	if fx.lossy {
+		return framework.LimitsNoReplicaLostOperation, len(plans)
+	}
+	limits := framework.LimitsNoReplicaOperation
+	for _, plan := range plans {
+		limits.FailedBase += plan.limits.FailedBase + plan.limits.FailedPerFault
+	}
+	return limits, len(plans)
 }
 
 func (fx *replicatedFixture) soakLimits() framework.ClientLimits {
-	if fx.replicas == 0 {
+	switch {
+	case fx.replicas != 0:
+		return framework.LimitsSoak
+	case fx.lossy:
+		return framework.LimitsNoReplicaLostSoak
+	default:
 		return framework.LimitsNoReplicaSoak
 	}
-	return framework.LimitsSoak
 }
 
 // soakFaultsRound injects two or three faults in a row, each recovered before the next.
 func (fx *replicatedFixture) soakFaultsRound(rng *rand.Rand, stats *soakStats) {
 	for range 2 + rng.Intn(2) {
+		fx.beginWindow()
 		plan := fx.planSoakFault(rng)
 		GinkgoWriter.Printf("SOAK fault: %s %v\n", plan.desc, plan.victims)
 		start := time.Now()
-		fx.awaitFaults(fx.inject(plan))
+		injected := fx.inject(plan)
+		fx.noteLoss(plan)
+		fx.awaitFaults(injected)
 		stats.faults++
 		fx.waitRecovered(plan.desc)
 		fx.checkProbe(plan.desc, start, time.Now(), plan.limits, len(plan.victims))
@@ -199,8 +232,11 @@ func (fx *replicatedFixture) soakScaleRound(rng *rand.Rand, stats *soakStats) {
 		Expect(framework.ScaleCluster(ctx, k8sClient, fx.ns(), clusterName, 3)).To(Succeed())
 		fx.primaries = 3
 	})
-	// The rebalances moved slots: the slot ranges of this topology are the new baseline.
-	fx.ranges = fx.topology().SlotRanges()
+	// The rebalances moved slots: the slot ranges of this topology are the new baseline. A lossy
+	// cluster does not keep them anyway.
+	if !fx.lossy {
+		fx.ranges = fx.topology().SlotRanges()
+	}
 }
 
 // soakReplicasRound goes from one replica per primary to two and back, with faults during each.
@@ -235,31 +271,34 @@ func (fx *replicatedFixture) soakUpgradeRound(rng *rand.Rand, stats *soakStats) 
 func (fx *replicatedFixture) operateUnderFaults(what string, rng *rand.Rand, stats *soakStats, apply func()) {
 	By(fmt.Sprintf("%s under faults", what))
 	start := time.Now()
+	fx.beginWindow()
 	apply()
 	converged := func() bool {
 		return framework.IsChaosConverged(ctx, k8sClient, k8sClientset, fx.ns(), clusterName)
 	}
-	faults := fx.injectUntil(rng, what, converged)
-	stats.faults += faults
+	plans := fx.injectUntil(rng, what, converged)
+	stats.faults += len(plans)
 	fx.waitRecovered(what)
-	GinkgoWriter.Printf("SOAK %s: %d faults during it, done in %s\n", what, faults, time.Since(start).Round(time.Second))
-	fx.checkProbe(what, start, time.Now(), fx.operationLimits(), faults)
+	GinkgoWriter.Printf("SOAK %s: %d faults during it, done in %s\n", what, len(plans),
+		time.Since(start).Round(time.Second))
+	limits, faults := fx.operationLimits(plans)
+	fx.checkProbe(what, start, time.Now(), limits, faults)
 }
 
 // injectUntil injects a random fault at a steady, jittered cadence until done reports true, at most
 // soakMaxFaultsPerOperation times. A fault waits until the cluster is ready for one (see
-// readyForFault). It returns how many faults it injected.
-func (fx *replicatedFixture) injectUntil(rng *rand.Rand, what string, done func() bool) int {
+// readyForFault). It returns the plans of the faults it injected.
+func (fx *replicatedFixture) injectUntil(rng *rand.Rand, what string, done func() bool) []faultPlan {
 	interval := max(soakMinFaultInterval, framework.GetDisruptionInterval()/3)
 	jittered := func() time.Duration { return interval*3/4 + time.Duration(rng.Int63n(int64(interval)/2+1)) }
 	// The first fault waits a little so the operation is under way when it lands.
 	next := time.Now().Add(5*time.Second + time.Duration(rng.Int63n(int64(10*time.Second))))
 	deadline := time.Now().Add(disruptBudgetTimeout)
-	faults := 0
-	for faults < soakMaxFaultsPerOperation && time.Now().Before(deadline) {
+	var plans []faultPlan
+	for len(plans) < soakMaxFaultsPerOperation && time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
-			return faults
+			return plans
 		case <-time.After(2 * time.Second):
 		}
 		if done() {
@@ -271,8 +310,9 @@ func (fx *replicatedFixture) injectUntil(rng *rand.Rand, what string, done func(
 		plan := fx.planSoakFault(rng)
 		GinkgoWriter.Printf("SOAK fault during %s: %s %v\n", what, plan.desc, plan.victims)
 		fx.inject(plan)
-		faults++
+		fx.noteLoss(plan)
+		plans = append(plans, plan)
 		next = time.Now().Add(jittered())
 	}
-	return faults
+	return plans
 }

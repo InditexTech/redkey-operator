@@ -343,16 +343,20 @@ or a partition, tens or a hundred writes that fail.
 | ------ | ------------------------------------------ | ------------------ | --------------- |
 | A primary deleted or killed without grace, alone or with Robin or the operator | 3 node timeouts | 2, plus 16 per fault | 6 |
 | A primary whose container crashes or is OOM-killed | 3 node timeouts | 2, plus 220 per fault | 6 |
-| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 150 per fault | 6 |
-| An operation (a scale or an upgrade) with faults injected while it runs | 3 node timeouts | 40, plus 70 per fault | 6 |
+| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 200 per fault | 6 |
+| An operation (a scale or an upgrade) with faults injected while it runs | 3 node timeouts | 40, plus what the limit of each fault injected allows | 6 |
 | A whole soak | 3 node timeouts | 10 % of the writes | 6 |
 
 **Calibration.** Five runs of the spec in `warn` mode on Kind (one node, a soak of 15 minutes, two
 runs at a time, on a development machine with 12 CPUs): 161 faults, 51 operations with faults in them
 and five whole soaks. All five passed, with 58 843 writes acknowledged and none missing, and no window
-used more than 70 % of any limit. As with the other limits, they have not been validated on a hosted
-runner (4 vCPUs), nor with soaks of an hour: run the workflow in `warn` mode the first times. The worst
-values seen were:
+used more than 70 % of any limit. The first run of the job on a hosted runner (4 vCPUs, a soak of an
+hour, `warn`) passed too, but it used up to 74 % of the limit of a partition (113 writes, now 200 per
+fault) and all of the allowance of a scale-down with one fault, which then was 70 writes per fault
+whatever the fault was: an operation now allows 40 writes plus what the limit of each fault that it
+suffered allows, which keeps all the 101 operations recorded, those of the runner included, under 60 %.
+The limits have not been validated with several runs on a runner: run the workflow in `warn` mode the
+first times. The worst values seen on the development machine were:
 
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
@@ -367,6 +371,58 @@ The gaps come in steps of about 5 s, the timeout of the probe's writes.
 The cluster without replicas is not meant to be available the way one with replicas is, and this
 soak does not claim otherwise: it checks that the cluster does not get stuck, that every shard comes
 back and that no acknowledged write is lost.
+
+#### Soak without replicas, ephemeral (`Label: chaos, soak`)
+
+The same run on an **ephemeral** cluster without replicas (3 primaries, `soak` and neither
+`persistent` nor `replicated`), in the same job, `soak-noreplicas`, after the persistent one. What the
+product is expected to do here is different, and the spec follows it:
+
+- **A primary that is lost loses its data, by design.** Its pod comes back with a new node ID and no
+  keys (the restart guard recreates a container that crashed), Robin forgets the lost node, gives its
+  slots to the replacement, an empty primary, and the cluster is available again without the data of
+  that shard. The rounds and the faults are those of the persistent soak (only primaries can be lost,
+  one at a time, and only when every shard is served), and a partition is the exception: it keeps the
+  node and its data.
+- **After every fault and every round** the cluster has to converge: the Redkey `Ready` and `Healthy`,
+  the expected primaries covering the 16 384 slots with no ghost nodes, and a client able to write and
+  read. The shards do **not** keep their slot ranges (the lost primary's slots go to its replacement,
+  and a rebalance moves others), so that check is not made.
+- **The keys of the shards that were not hit must survive.** The 300 control keys may disappear only
+  from the slots of a primary that was lost in the window: those it owned when the fault was planned
+  and those that the rest of the cluster said it owned right after the fault was injected, which covers
+  a slot handed to it in between. A key gone from any other slot fails the spec (`keys of a shard that
+  was not hit were lost`), and a scale or an upgrade that no fault hits may lose none. The spec logs
+  which were lost (`LOST after <window>: N of 300 control keys, all in the slots of a lost primary`) and
+  writes them again so that every window starts with all of them; otherwise, after a few faults, no key
+  would be left to check.
+- **Nothing is required of the acknowledged writes.** The ones of the lost shard are gone.
+
+An ephemeral cluster takes longer to recover from a lost primary (Robin has to forget the node and cover
+its slots, and an upgrade moves its shards through temporary replicas while pods are lost), so its limits
+are its own. The operations are bounded by the fraction of the writes that fail, because how long they
+take varies much more.
+
+| Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
+| ------ | ------------------------------------------ | ------------------ | --------------- |
+| A primary lost (deleted, killed, crashed or OOM-killed), alone or with Robin or the operator | 5 node timeouts | 2, plus 150 per fault | 6 |
+| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 200 per fault | 6 |
+| An operation (a scale or an upgrade) with faults injected while it runs | 5 node timeouts | 50 % of the writes | 6 |
+| A whole soak | 5 node timeouts | 30 % of the writes | 6 |
+
+**Calibration.** Six runs of the spec in `warn` mode on Kind (a soak of 15 minutes, three at a time, on
+a development machine with 12 CPUs), all with the version of Robin that includes the fixes of
+redkey-robin#119, which this soak found: an upgrade could stay blocked for ever when the pod that had just
+taken a shard over was lost (3 of the first 5 runs; see the Robin changelog). All six passed, with 48
+operations with faults and six whole soaks, and no window used more than 70 % of any limit. They have not
+been validated on a hosted runner. The worst values seen were:
+
+| Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
+| ------ | ------------------------------------------ | ------------------ | --------------- |
+| A primary lost | 15.3 s | 83 (a crash) | 4 |
+| A primary cut off from the cluster | 0.5 s | 104 | 4 |
+| An operation with faults injected while it runs | 15.3 s | 29 % of its writes (546 in a scale-down) | 4 |
+| A whole soak | 15.3 s | 17.4 % | 4 |
 
 #### Node drains (`Label: chaos, replicated, drain`)
 
@@ -510,7 +566,7 @@ has specs, each on its own runner and cluster, so a group that has none is not r
 | `replicas` | `<filter> && replicated && !soak && !drain` | Single-node Kind. The specs for clusters with replicas except the soak and the node drains, which have their own job. It is not the `replicas` label, which only selects the 3 specs that change the replicas per primary. |
 | `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
 | `soak` | `<filter> && soak && replicated` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
-| `soak-noreplicas` | `<filter> && soak && !replicated` | Single-node Kind. The [soak without replicas](#soak-without-replicas-label-chaos-soak-persistent), in a job of its own so that the soak job does not take longer and a full run keeps its time. |
+| `soak-noreplicas` | `<filter> && soak && !replicated` | Single-node Kind. The two [soaks without replicas](#soak-without-replicas-label-chaos-soak-persistent), the persistent one and the [ephemeral one](#soak-without-replicas-ephemeral-label-chaos-soak), one after the other, in a job of their own so that the soak job does not take longer and a full run keeps its time. |
 | `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
 | `smoke` | `<filter>`, with the `smoke` level | Single-node Kind. The only job of the `smoke` level: its specs are few and short, so they are not split by replicas. |
 
@@ -548,10 +604,11 @@ The soak is the job that sets the time, and a job needs about 9 minutes more for
 cluster. The soak did not print any `LIMITS WARNING`, so the client limits, calibrated with soaks of
 12 to 25 minutes, held for an hour.
 
-The `soak-noreplicas` job was added after that run. Its spec lasts the soak plus the round in
-progress when the time is up and the setup (between 16 and 19 minutes for a soak of 15), so about
-1 hour and 5 minutes with the default hour, and about 9 minutes more for the job. It runs beside the
-soak job, which is longer, so the time of a full run does not change.
+The `soak-noreplicas` job was added after that run, with the persistent soak and then the ephemeral
+one. Each spec lasts the soak plus the round in progress when the time is up and the setup (between 16
+and 19 minutes for a soak of 15), so about 1 hour and 5 minutes with the default hour, and the job about
+2 hours and 15 minutes with the build. That is what the soak job takes, so the time of a full run does
+not change.
 
 The limits of the clients were calibrated on a machine with 12 CPUs running four specs at a time,
 and a hosted runner has 4 vCPUs. If a run fails only on `client limits` that the change under test
@@ -567,7 +624,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 59 | Every spec. It is what `level=full` runs. |
+| Everything | `chaos` | 60 | Every spec. It is what `level=full` runs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
 | Cluster | `replicated` | 47 | Clusters with replicas (one per primary), soak and node drains included. |
 | | `r2` | 1 | Two replicas per primary. |
@@ -580,7 +637,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | | `upgrade` | 8 | A Rolling N+1 upgrade with faults. |
 | Kind of fault | `abrupt` | 27 | Crash of Redis, kill without grace, OOM and network partition. |
 | Storage | `persistent` | 9 | Clusters with persistent volumes. |
-| Duration | `soak` | 3 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
+| Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
 | Environment | `drain` | 2 | Node drains. They need the Kind cluster with 7 workers, so they run in their own job. |
 
 What to run when:

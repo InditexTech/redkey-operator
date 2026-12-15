@@ -107,14 +107,31 @@ var (
 	LimitsNoReplicaRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 220, Streak: 6}
 	// LimitsNoReplicaPartitionedPrimary is for a window in which a primary of such a cluster is cut off
 	// from the rest of the cluster.
-	LimitsNoReplicaPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 150, Streak: 6}
+	LimitsNoReplicaPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 200, Streak: 6}
 	// LimitsNoReplicaOperation is for an operation (a scale or an upgrade) of such a cluster with faults
-	// injected while it runs: some of them fail many writes (a partition about 100, an OOM kill up to
-	// 150) and the base covers the operation itself.
-	LimitsNoReplicaOperation = ClientLimits{Gap: 3, FailedBase: 40, FailedPerFault: 70, Streak: 6}
+	// injected while it runs. It is the allowance of the operation itself: the soak adds what the limits
+	// of each fault it injected allow (a deletion about 15 writes, a partition about 100, an OOM kill up
+	// to 150), so it is not multiplied by the number of faults.
+	LimitsNoReplicaOperation = ClientLimits{Gap: 3, FailedBase: 40, Streak: 6}
 	// LimitsNoReplicaSoak is for a whole soak of such a cluster, which fails a larger fraction of the
 	// writes than one with replicas because each lost primary refuses writes until its pod is back.
 	LimitsNoReplicaSoak = ClientLimits{Gap: 3, FailedRatio: 0.10, Streak: 6}
+
+	// An ephemeral cluster without replicas loses the pod and the data of a primary that is lost: Robin
+	// has to forget the lost node, give its slots to the replacement and let the cluster converge, which
+	// takes tens of seconds and sometimes more than a minute, so a client waits longer and fails more
+	// writes than with a persistent one, whose pod comes back with its data. The operations are bounded
+	// by the fraction of the writes that fail, because how long they take varies much more.
+
+	// LimitsNoReplicaLostPrimary is for a window in which a primary of an ephemeral cluster without
+	// replicas is lost (a deletion, a kill without grace, a crash or an OOM kill of its container,
+	// alone or together with Robin or the operator). A partition keeps its node and its data and has
+	// LimitsNoReplicaPartitionedPrimary.
+	LimitsNoReplicaLostPrimary = ClientLimits{Gap: 5, FailedBase: 2, FailedPerFault: 150, Streak: 6}
+	// LimitsNoReplicaLostOperation is for an operation of such a cluster with faults injected while it runs.
+	LimitsNoReplicaLostOperation = ClientLimits{Gap: 5, FailedRatio: 0.5, Streak: 6}
+	// LimitsNoReplicaLostSoak is for a whole soak of such a cluster.
+	LimitsNoReplicaLostSoak = ClientLimits{Gap: 5, FailedRatio: 0.3, Streak: 6}
 )
 
 // ClientAllowance is what ClientLimits allow in one window, for a given node timeout and number of
