@@ -22,6 +22,9 @@ const operatorScaleTimeout = 2 * time.Minute
 // ScaleOperatorDown scales the per-namespace operator deployment to 0 replicas and waits
 // for its pods to terminate.
 func ScaleOperatorDown(ctx context.Context, clientset kubernetes.Interface, namespace string) error {
+	if err := RequireOperatorHealthy(ctx, clientset, namespace); err != nil {
+		return err
+	}
 	return scaleDeploymentNative(ctx, clientset, namespace, operatorName, 0)
 }
 
@@ -30,8 +33,12 @@ func ScaleOperatorUp(ctx context.Context, clientset kubernetes.Interface, namesp
 	return scaleDeploymentNative(ctx, clientset, namespace, operatorName, 1)
 }
 
-// DeleteOperatorPods requests deletion of the current operator pods in the namespace.
+// DeleteOperatorPods requests deletion of the current operator pods in the namespace. It fails first when the
+// operator misbehaved, because the new pod would start with a clean record.
 func DeleteOperatorPods(ctx context.Context, clientset kubernetes.Interface, namespace string) error {
+	if err := RequireOperatorHealthy(ctx, clientset, namespace); err != nil {
+		return err
+	}
 	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: OperatorPodsSelector(),
 	})

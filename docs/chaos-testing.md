@@ -283,6 +283,31 @@ how much of each limit that window used.
 or to `off` to skip the check. The default is `enforce`. To calibrate the limits of a new kind of
 window, run it in `warn` mode a few times and read the `LIMITS` lines.
 
+#### Control plane health
+
+The cluster converging does not prove that Robin and the operator behaved: Robin recovers a panic in a
+goroutine and goes on, and a container that crashes or is OOM-killed comes back by itself, so a spec
+can pass over either. The specs therefore check, besides the cluster, that neither of them misbehaved:
+
+- **No restart of its own.** No container of the operator pod or of a Robin pod has a restart count
+  above zero, and none was last terminated with `OOMKilled`. The message names the pod, the container,
+  the reason and exit code, and the last lines of the previous container's log.
+- **No panic in Robin.** `redkey_robin_panics_total` (Robin's metric, read from its `:8080/metrics`
+  through the API server) is zero for every component. The message gives the component and the count;
+  the stack is in the log of Robin.
+
+The check runs at the end of each recovery (`waitRecovered`, so after every fault, operation and round
+of a soak with replicas), at the end of a spec of clusters with replicas (`finish`) and in
+`verifyClusterHealthy`, which the specs of clusters without replicas call. A Robin pod that does not
+answer (it is starting or being deleted) is skipped: the restart count still covers it. The check is
+always enforced; `CHAOS_CLIENT_LIMITS` does not affect it.
+
+A spec that deletes Robin or the operator on purpose (`DeleteRobinPods`, `DeleteOperatorPods`,
+`ScaleRobinDown`, `ScaleOperatorDown`) checks them first, because the new pod starts with a clean
+record and the evidence of the old one would be lost. A pod that Kubernetes deletes by itself (an
+eviction, a drain) takes its evidence with it in the same way: a panic or a restart in the window in
+which that happens is not seen.
+
 #### Soak (`Label: chaos, replicated, soak`)
 
 The scenarios above each inject a fault once. The soak keeps one cluster under k6 load and the client

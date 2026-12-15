@@ -180,6 +180,16 @@ func (fx *replicatedFixture) waitRecovered(what string) {
 		fx.expectControlData()
 	}
 	fx.expectClient(what)
+	fx.expectControlPlane("the recovery from " + what)
+}
+
+// expectControlPlane requires that neither the operator nor Robin misbehaved: no container of either was
+// restarted by itself, and Robin recovered no panic. The cluster converging does not say so, because Robin
+// goes on after a panic and a container that is killed comes back; a spec that deletes them on purpose has
+// checked them first (see framework.RequireControlPlaneHealthy).
+func (fx *replicatedFixture) expectControlPlane(what string) {
+	GinkgoHelper()
+	expectControlPlaneHealthy(fx.ns(), clusterName, what)
 }
 
 // beginWindow starts the accounting of what a fault or an operation may lose in a lossy cluster.
@@ -320,6 +330,7 @@ func (fx *replicatedFixture) finish() {
 	if fx.k6 != "" {
 		verifyK6Healthy(fx.ns())
 	}
+	fx.expectControlPlane("the run")
 }
 
 // failover runs a coordinated CLUSTER FAILOVER on a replica, as a planned failover would, and waits
