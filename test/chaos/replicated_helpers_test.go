@@ -481,6 +481,51 @@ func (fx *replicatedFixture) randomFaultKind(rng *rand.Rand) int {
 	}
 }
 
+// planSoakFault draws a fault for the soak, one that fits the cluster: a cluster without replicas can
+// only lose primaries.
+func (fx *replicatedFixture) planSoakFault(rng *rand.Rand) faultPlan {
+	if fx.replicas == 0 {
+		return fx.planFaultNoReplicas(rng)
+	}
+	return planFault(rng, fx.topology(), fx.randomFaultKind(rng))
+}
+
+// planFaultNoReplicas plans a fault on a cluster without replicas, which only has primaries to lose:
+// half of them graceful (a primary deleted, alone or together with Robin or with the operator) and
+// half abrupt (a crash, a kill without grace, an OOM kill or a partition of a primary). Without a
+// failover the shard is out of service until its pod is back, and what clients see depends on how
+// the primary was lost (see the LimitsNoReplica limits).
+func (fx *replicatedFixture) planFaultNoReplicas(rng *rand.Rand) faultPlan {
+	owners := fx.topology().SlotOwners()
+	victim := owners[rng.Intn(len(owners))]
+	limits := framework.LimitsNoReplicaPrimaryFault
+	if rng.Intn(2) == 0 {
+		switch rng.Intn(3) {
+		case 0:
+			return faultPlan{desc: "a primary", victims: []string{victim.Pod}, limits: limits}
+		case 1:
+			return faultPlan{desc: "Robin and a primary", victims: []string{victim.Pod}, robin: true, limits: limits}
+		default:
+			return faultPlan{desc: "the operator and a primary", victims: []string{victim.Pod}, operator: true,
+				limits: limits}
+		}
+	}
+	kind := abruptKinds[rng.Intn(len(abruptKinds))]
+	if kind == framework.AbruptPartition && !fx.partitionPossible() {
+		kind = framework.AbruptKill
+	}
+	plan := abruptPlan(kind, victim, "", true)
+	switch kind {
+	case framework.AbruptCrash, framework.AbruptOOM:
+		plan.limits = framework.LimitsNoReplicaRestartedPrimary
+	case framework.AbruptPartition:
+		plan.limits = framework.LimitsNoReplicaPartitionedPrimary
+	default:
+		plan.limits = limits
+	}
+	return plan
+}
+
 // injected is a fault in progress on a Redis pod.
 type injected struct {
 	pod       string
@@ -505,7 +550,12 @@ func (fx *replicatedFixture) partitionPossible() bool {
 	}
 	fx.partitionChecked = true
 	t := fx.topology()
-	replica := linkedReplica(t, t.SlotOwners()[0])
+	owner := t.SlotOwners()[0]
+	replica := linkedReplica(t, owner)
+	if replica == "" {
+		// A cluster without replicas: a short partition of a primary proves the same thing.
+		replica = owner.Pod
+	}
 	peers, err := framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, replica)
 	Expect(err).NotTo(HaveOccurred())
 	h, err := framework.PartitionPod(ctx, k8sClientset, fx.ns(), replica, framework.GetK6Image(), peers, 2*time.Second)
@@ -675,4 +725,48 @@ func (fx *replicatedFixture) everyShardRedundant() bool {
 		}
 	}
 	return true
+}
+
+// everyShardServed reports whether every pod answers, every node sees the cluster as ok and the slot
+// owners cover all the slots: the condition under which a primary may be lost in a cluster without
+// replicas, where there is no second copy to wait for and the previous fault has to be over.
+func (fx *replicatedFixture) everyShardServed() bool {
+	t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
+	if err != nil {
+		return false
+	}
+	slots := 0
+	for _, p := range t.Pods {
+		if p.ClusterState != "ok" {
+			return false
+		}
+		if p.Myself.IsPrimary() {
+			slots += p.Myself.SlotCount()
+		}
+	}
+	return slots == e2e.TotalSlots
+}
+
+// readyForFault reports whether a fault may be injected now without taking the last copy of a shard:
+// every shard has a linked replica, or, in a cluster without replicas, every shard is served.
+func (fx *replicatedFixture) readyForFault() bool {
+	if fx.replicas == 0 {
+		return fx.everyShardServed()
+	}
+	return fx.everyShardRedundant()
+}
+
+// expectAckedWrites stops the client probe and requires every write that it saw acknowledged to be
+// in the cluster with its value. The cluster must persist every write before it replies for this to
+// hold across crashes (see noReplicasPersistentRedisConfig).
+func (fx *replicatedFixture) expectAckedWrites() {
+	By("verifying that every write the client saw acknowledged is still in the cluster")
+	res, err := fx.probe.Stop(ctx)
+	Expect(err).NotTo(HaveOccurred())
+	values, err := e2e.ReadClusterKeys(ctx, k8sClient, fx.ns(), clusterName, framework.ProbeKeyPrefix+":*")
+	Expect(err).NotTo(HaveOccurred())
+	missing := e2e.MissingKeys(values, framework.ProbeKeyPrefix, res.Acked)
+	GinkgoWriter.Printf("ACKED: %d writes acknowledged, %d missing\n", len(res.Acked), len(missing))
+	Expect(missing[:min(len(missing), 20)]).To(BeEmpty(),
+		"%d of the %d acknowledged writes are not in the cluster", len(missing), len(res.Acked))
 }

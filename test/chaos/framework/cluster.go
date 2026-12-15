@@ -46,6 +46,18 @@ protected-mode no
 enable-debug-command yes
 appendonly yes
 appendfsync everysec`
+	// noReplicasPersistentRedisConfig is for a persistent cluster without replicas, where the AOF is
+	// the only copy of a shard and a slot migration leaves the keys it moves only in the AOF of the
+	// node that received them. With everysec a node that is killed within a second of receiving them
+	// loses keys that their previous owner had already deleted; with always an acknowledged write, and
+	// a key that finished migrating, survives a crash, so the specs can require every control key and
+	// every acknowledged write.
+	noReplicasPersistentRedisConfig = `maxmemory 200mb
+maxmemory-policy volatile-lru
+protected-mode no
+enable-debug-command yes
+appendonly yes
+appendfsync always`
 	// replicatedStorage is the PVC size of the persistent clusters with replicas.
 	replicatedStorage = "1Gi"
 )
@@ -103,6 +115,17 @@ func ReplicatedClusterOptions(
 			corev1.ResourceCPU:    resource.MustParse("50m"),
 			corev1.ResourceMemory: resource.MustParse("128Mi"),
 		},
+	}
+	return opts
+}
+
+// NoReplicasClusterOptions returns options for a cluster without replicas, ephemeral or persistent,
+// tuned like ReplicatedClusterOptions. A persistent one fsyncs every write (see
+// noReplicasPersistentRedisConfig).
+func NoReplicasClusterOptions(name, namespace string, primaries int32, persistent bool) ClusterOptions {
+	opts := ReplicatedClusterOptions(name, namespace, primaries, 0, persistent)
+	if persistent {
+		opts.Config = noReplicasPersistentRedisConfig
 	}
 	return opts
 }

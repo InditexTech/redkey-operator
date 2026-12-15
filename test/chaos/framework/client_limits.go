@@ -90,6 +90,31 @@ var (
 	LimitsSoakOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 40, Streak: 6}
 	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
 	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 6}
+
+	// A cluster without replicas has no failover: while a primary is lost (a pod that is deleted, killed,
+	// restarted or cut off from the cluster) the shard has no node, and with the default
+	// cluster-require-full-coverage the whole cluster refuses writes until the pod is back. Its pod
+	// comes back on its volume in seconds, so clients see the writes that fail meanwhile rather than a
+	// long gap, and which kind of fault it was matters: a pod that is deleted or killed fails a few
+	// writes, a container that crashes or is OOM-killed (its memory is filled first) fails many more,
+	// and a primary that is cut off keeps answering while the rest of the cluster refuses writes.
+
+	// LimitsNoReplicaPrimaryFault is for a window in which a primary of a cluster without replicas is
+	// deleted or killed without grace, alone or together with Robin or the operator.
+	LimitsNoReplicaPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: 6}
+	// LimitsNoReplicaRestartedPrimary is for a window in which the container of a primary of such a
+	// cluster crashes or is OOM-killed.
+	LimitsNoReplicaRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 220, Streak: 6}
+	// LimitsNoReplicaPartitionedPrimary is for a window in which a primary of such a cluster is cut off
+	// from the rest of the cluster.
+	LimitsNoReplicaPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 150, Streak: 6}
+	// LimitsNoReplicaOperation is for an operation (a scale or an upgrade) of such a cluster with faults
+	// injected while it runs: some of them fail many writes (a partition about 100, an OOM kill up to
+	// 150) and the base covers the operation itself.
+	LimitsNoReplicaOperation = ClientLimits{Gap: 3, FailedBase: 40, FailedPerFault: 70, Streak: 6}
+	// LimitsNoReplicaSoak is for a whole soak of such a cluster, which fails a larger fraction of the
+	// writes than one with replicas because each lost primary refuses writes until its pod is back.
+	LimitsNoReplicaSoak = ClientLimits{Gap: 3, FailedRatio: 0.10, Streak: 6}
 )
 
 // ClientAllowance is what ClientLimits allow in one window, for a given node timeout and number of

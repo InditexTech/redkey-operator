@@ -16,29 +16,46 @@ import (
 	"github.com/inditextech/redkey-operator/test/chaos/framework"
 )
 
-// The soak specs keep a cluster with replicas under load for CHAOS_SOAK_DURATION while rounds of
-// faults and operations follow one another, and require it to come out of each round with the roles,
-// the control keys and a working client. A round is one of:
+// The soak specs keep a cluster under load for CHAOS_SOAK_DURATION while rounds of faults and
+// operations follow one another, and require it to come out of each round with the roles, the control
+// keys and a working client. A round is one of:
 //
 //   - faults: two or three faults in a row on a Ready cluster, each recovered before the next;
 //   - scale: a scale-up to 4 primaries and a scale-down back to 3;
-//   - replicas: one replica per primary to two, and back;
+//   - replicas: one replica per primary to two, and back (clusters with replicas only);
 //   - upgrade: a Rolling N+1 upgrade to the other of two Redis images.
 //
-// During every operation of a round faults are injected at a steady cadence until it completes. A
-// fault is injected only when every shard has a replica linked to its primary, so the faults never
-// take the last valid copy of a shard: a pod is deleted, the shard recovers, and only then can the next
-// one be. The kinds of round follow a seeded random order in which each kind occurs once before any
+// During every operation of a round faults are injected at a steady cadence until it completes. In a
+// cluster with replicas a fault is injected only when every shard has a replica linked to its primary,
+// so the faults never take the last valid copy of a shard: a pod is deleted, the shard recovers, and
+// only then can the next one be. A cluster without replicas can only lose primaries, one at a time and
+// only when the previous one is over; it is persistent, so the pod comes back on its volume with its
+// data. The kinds of round follow a seeded random order in which each kind occurs once before any
 // repeats, and a round in progress always finishes, so the spec can run past the duration.
 
 const (
-	soakRoundKinds = 4
 	// soakMinFaultInterval is the shortest cadence of faults during an operation.
 	soakMinFaultInterval = 15 * time.Second
 	// soakMaxFaultsPerOperation bounds the faults injected during one operation, so a slow operation
 	// is not hammered until it can no longer converge.
 	soakMaxFaultsPerOperation = maxActionsPerOperation
 )
+
+// The kinds of round, by number.
+const (
+	soakFaults = iota
+	soakScale
+	soakReplicas
+	soakUpgrade
+)
+
+// soakRoundKinds returns the kinds of round of a cluster with the given replicas per primary.
+func soakRoundKinds(replicas int32) []int {
+	if replicas == 0 {
+		return []int{soakFaults, soakScale, soakUpgrade}
+	}
+	return []int{soakFaults, soakScale, soakReplicas, soakUpgrade}
+}
 
 // soakStats counts what a soak did.
 type soakStats struct {
@@ -49,20 +66,30 @@ type soakStats struct {
 
 var _ = Describe("Chaos soak with replicas: ephemeral cluster (3 primaries, 1 replica)",
 	Label("chaos", "replicated", "soak"), func() {
-		soakSpec("chaos-soak", false)
+		soakSpec("chaos-soak", false, 1)
 	})
 
 var _ = Describe("Chaos soak with replicas: persistent cluster (3 primaries, 1 replica)",
 	Label("chaos", "replicated", "soak", "persistent"), func() {
-		soakSpec("chaos-soak-p", true)
+		soakSpec("chaos-soak-p", true, 1)
 	})
 
-func soakSpec(prefix string, persistent bool) {
+// A soak of a cluster without replicas has no `replicated` label, which means "with replicas": the
+// workflow runs it in a job of its own.
+var _ = Describe("Chaos soak without replicas: persistent cluster (3 primaries, no replica)",
+	Label("chaos", "soak", "persistent"), func() {
+		soakSpec("chaos-soak-np", true, 0)
+	})
+
+func soakSpec(prefix string, persistent bool, replicas int32) {
 	var fx *replicatedFixture
 
 	BeforeEach(func() {
-		fx = newReplicatedFixture(fmt.Sprintf("%s-%d", prefix, GinkgoParallelProcess()),
-			framework.ReplicatedClusterOptions(clusterName, "", 3, 1, persistent))
+		opts := framework.ReplicatedClusterOptions(clusterName, "", 3, replicas, persistent)
+		if replicas == 0 {
+			opts = framework.NoReplicasClusterOptions(clusterName, "", 3, persistent)
+		}
+		fx = newReplicatedFixture(fmt.Sprintf("%s-%d", prefix, GinkgoParallelProcess()), opts)
 	})
 
 	AfterEach(func() { fx.teardown() })
@@ -73,27 +100,31 @@ func soakSpec(prefix string, persistent bool) {
 		fx.partitionPossible()
 		duration := framework.GetSoakDuration()
 		seed := chaosSeed + 20
+		if replicas == 0 {
+			seed++
+		}
 		rng := rand.New(rand.NewSource(seed))
 		GinkgoWriter.Printf("SOAK: duration=%s, seed=%d\n", duration, seed)
 
 		stats := &soakStats{}
 		started := time.Now()
+		kinds := soakRoundKinds(replicas)
 		var order []int
 		for time.Now().Before(started.Add(duration)) {
-			if stats.rounds%soakRoundKinds == 0 {
-				order = rng.Perm(soakRoundKinds)
+			if stats.rounds%len(kinds) == 0 {
+				order = rng.Perm(len(kinds))
 			}
-			kind := order[stats.rounds%soakRoundKinds]
+			kind := kinds[order[stats.rounds%len(kinds)]]
 			stats.rounds++
 			roundStart := time.Now()
 			GinkgoWriter.Printf("=== SOAK round %d (%s elapsed of %s): %s ===\n", stats.rounds,
 				time.Since(started).Round(time.Second), duration, soakRoundName(kind))
 			switch kind {
-			case 0:
+			case soakFaults:
 				fx.soakFaultsRound(rng, stats)
-			case 1:
+			case soakScale:
 				fx.soakScaleRound(rng, stats)
-			case 2:
+			case soakReplicas:
 				fx.soakReplicasRound(rng, stats)
 			default:
 				fx.soakUpgradeRound(rng, stats)
@@ -106,28 +137,48 @@ func soakSpec(prefix string, persistent bool) {
 			stats.faults, stats.upgrades, time.Since(started).Round(time.Second))
 		Expect(stats.faults).To(BeNumerically(">=", minTotalDisruptions),
 			"the soak injected only %d faults; expected continuous disruption", stats.faults)
-		fx.checkProbe("the whole soak", started, time.Now(), framework.LimitsSoak, stats.faults)
+		fx.checkProbe("the whole soak", started, time.Now(), fx.soakLimits(), stats.faults)
+		if replicas == 0 && persistent {
+			fx.expectAckedWrites()
+		}
 		fx.finish()
 	})
 }
 
 func soakRoundName(kind int) string {
 	switch kind {
-	case 0:
+	case soakFaults:
 		return "faults"
-	case 1:
+	case soakScale:
 		return "scale up and down"
-	case 2:
+	case soakReplicas:
 		return "replicas up and down"
 	default:
 		return "upgrade"
 	}
 }
 
+// operationLimits are the limits of a window in which an operation runs with faults injected, and
+// soakLimits those of a whole soak: a cluster without replicas has no failover, so a client sees a
+// primary that is lost until its pod is back.
+func (fx *replicatedFixture) operationLimits() framework.ClientLimits {
+	if fx.replicas == 0 {
+		return framework.LimitsNoReplicaOperation
+	}
+	return framework.LimitsSoakOperation
+}
+
+func (fx *replicatedFixture) soakLimits() framework.ClientLimits {
+	if fx.replicas == 0 {
+		return framework.LimitsNoReplicaSoak
+	}
+	return framework.LimitsSoak
+}
+
 // soakFaultsRound injects two or three faults in a row, each recovered before the next.
 func (fx *replicatedFixture) soakFaultsRound(rng *rand.Rand, stats *soakStats) {
 	for range 2 + rng.Intn(2) {
-		plan := planFault(rng, fx.topology(), fx.randomFaultKind(rng))
+		plan := fx.planSoakFault(rng)
 		GinkgoWriter.Printf("SOAK fault: %s %v\n", plan.desc, plan.victims)
 		start := time.Now()
 		fx.awaitFaults(fx.inject(plan))
@@ -192,12 +243,12 @@ func (fx *replicatedFixture) operateUnderFaults(what string, rng *rand.Rand, sta
 	stats.faults += faults
 	fx.waitRecovered(what)
 	GinkgoWriter.Printf("SOAK %s: %d faults during it, done in %s\n", what, faults, time.Since(start).Round(time.Second))
-	fx.checkProbe(what, start, time.Now(), framework.LimitsSoakOperation, faults)
+	fx.checkProbe(what, start, time.Now(), fx.operationLimits(), faults)
 }
 
 // injectUntil injects a random fault at a steady, jittered cadence until done reports true, at most
-// soakMaxFaultsPerOperation times. A fault waits while any shard lacks a linked replica. It returns
-// how many faults it injected.
+// soakMaxFaultsPerOperation times. A fault waits until the cluster is ready for one (see
+// readyForFault). It returns how many faults it injected.
 func (fx *replicatedFixture) injectUntil(rng *rand.Rand, what string, done func() bool) int {
 	interval := max(soakMinFaultInterval, framework.GetDisruptionInterval()/3)
 	jittered := func() time.Duration { return interval*3/4 + time.Duration(rng.Int63n(int64(interval)/2+1)) }
@@ -214,10 +265,10 @@ func (fx *replicatedFixture) injectUntil(rng *rand.Rand, what string, done func(
 		if done() {
 			break
 		}
-		if time.Now().Before(next) || !fx.everyShardRedundant() {
+		if time.Now().Before(next) || !fx.readyForFault() {
 			continue
 		}
-		plan := planFault(rng, fx.topology(), fx.randomFaultKind(rng))
+		plan := fx.planSoakFault(rng)
 		GinkgoWriter.Printf("SOAK fault during %s: %s %v\n", what, plan.desc, plan.victims)
 		fx.inject(plan)
 		faults++

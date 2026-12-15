@@ -12,7 +12,10 @@
 #                 single-node Kind cluster;
 #   - noreplicas: the older scenarios for clusters without replicas, on another single-node cluster, so
 #                 that the two groups of scenarios take about the same time;
-#   - soak:       the soak specs, alone, so that nothing else competes with them for the CPU;
+#   - soak:       the soak specs for clusters with replicas, alone, so that nothing else competes with them
+#                 for the CPU;
+#   - soak-noreplicas: the soak spec for clusters without replicas, on its own runner, so that the soak
+#                 job does not take longer and a full run keeps its wall-clock time;
 #   - drain:      the node drains, on a Kind cluster with 1 control plane and 7 workers;
 #   - smoke:      the level of the same name, a handful of representative specs of every area, all on one
 #                 single-node cluster. It is the only group of its level: smoke is not split by replicas.
@@ -28,7 +31,7 @@ on:
         type: string
         default: main
       level:
-        description: "What to run. full: every spec (the replicas, noreplicas, soak and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only that group"
+        description: "What to run. full: every spec (the replicas, noreplicas, soak, soak-noreplicas and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only that group (soak runs the soaks with and without replicas as two jobs)"
         type: choice
         options: [full, smoke, soak, drain]
         default: full
@@ -191,7 +194,8 @@ jobs:
         else
           add_group replicas "(${filter}) && replicated && !soak && !drain" test-chaos "(${filter}) && replicated && !soak && !drain" false
           add_group noreplicas "(${filter}) && !replicated && !soak && !drain" test-chaos "(${filter}) && !replicated && !soak && !drain" false
-          add_group soak "(${filter}) && soak && !drain" test-chaos "(${filter}) && soak && !drain" false
+          add_group soak "(${filter}) && soak && replicated && !drain" test-chaos "(${filter}) && soak && replicated && !drain" false
+          add_group soak-noreplicas "(${filter}) && soak && !replicated && !drain" test-chaos "(${filter}) && soak && !replicated && !drain" false
           add_group drain "(${filter}) && drain" test-chaos-drain drain true
         fi
 
