@@ -300,6 +300,38 @@ func FailureLogged(log, nodeID string) bool {
 	return false
 }
 
+// The evidence that PartitionShown finds of a partition.
+const (
+	PartitionFlaggedByPeer   = "a peer lists the node as failing"
+	PartitionFlaggedByVictim = "the node lists a peer as failing"
+)
+
+// PartitionShown tells how the views of the nodes show that the node with victimID is cut off from the
+// others, or returns "" when they do not: one of the others lists it as failing (PartitionFlaggedByPeer), or it
+// lists as failing one of the others (PartitionFlaggedByVictim; a node that is cut off flags its peers from its
+// own side as soon as the traffic is dropped, which does not wait for the majority that a failure needs, and
+// a replica may be flagged by none of the primaries for a good while). others are the views of the peers; the
+// entry of each one in its own view says who it is. victim is the view of the node.
+func PartitionShown(victimID string, others [][]e2e.ClusterNode, victim []e2e.ClusterNode) string {
+	peers := map[string]bool{}
+	for _, view := range others {
+		for _, n := range view {
+			if strings.Contains(n.Flags, "myself") {
+				peers[n.ID] = true
+			}
+			if n.ID == victimID && strings.Contains(n.Flags, "fail") {
+				return PartitionFlaggedByPeer
+			}
+		}
+	}
+	for _, n := range victim {
+		if peers[n.ID] && strings.Contains(n.Flags, "fail") {
+			return PartitionFlaggedByVictim
+		}
+	}
+	return ""
+}
+
 // NodeMarkedFailing reports whether any of the Redis pods logged, since the given time, that the node
 // with the given ID is failing. The log keeps what the views of the cluster do not: Robin forgets a
 // failed ephemeral node within a second of it being flagged, so the flag may be gone before anyone

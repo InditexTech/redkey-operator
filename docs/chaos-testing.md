@@ -230,7 +230,7 @@ wrong side of a partition accepts writes until it notices. They also prove that 
 injected the way it says: the pod has a new UID (kill, and a crash or an OOM kill on an ephemeral
 cluster, where the pod is recreated), the previous run of the container ended with the `OOMKilled`
 reason (OOM kill) or a non-zero exit code (crash) on a persistent one, or another node flags the
-isolated one as failing (partition). The kubelet sometimes restarts a container without reporting
+isolated one as failing, or the isolated one flags another (partition). The kubelet sometimes restarts a container without reporting
 how the previous run ended; the spec then takes the restart as the proof and logs a `NOTE`.
 
 **The partition** is not a `NetworkPolicy`: on Kind (kindnet) it blocks new connections but not the
@@ -241,6 +241,15 @@ built, so nothing is installed while the specs run and they run the same whereve
 the pods cannot be partitioned (the cluster does not allow `NET_ADMIN` in an ephemeral container, or
 the node has no netfilter) a short trial partition finds out, the output says why (`PARTITION not
 possible`), the partition specs are skipped and the soak does not draw partitions.
+
+The effect of a partition is looked for with the `CLUSTER NODES` of every Redis pod (one `exec` each,
+every second) and with what the nodes logged, from when the rules are applied until the partition has
+lasted its length plus 10 s: another node lists the pod as failing, or the pod lists another as failing
+(`PARTITION <pod>: the effect showed <t> after it was applied`). A pod that is replaced or reset
+meanwhile leaves nothing to prove. The specs fail when nothing shows. The soak does not: it logs a `NOTE`
+and counts them (`SOAK partitions: N injected, M that nothing flagged`), because on a loaded runner a
+detection that comes late is not a defect of Redkey, and it fails only when more than half of at least
+four partitions showed nothing, which means that the fault is not being injected.
 
 #### Client limits
 

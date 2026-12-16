@@ -112,6 +112,7 @@ func soakSpec(prefix string, persistent bool, replicas int32) {
 		fx.startLoad()
 		// Find out now whether partitions are possible, so they are drawn or not from the start.
 		fx.partitionPossible()
+		fx.softPartitionCheck = true
 		duration := framework.GetSoakDuration()
 		seed := chaosSeed + 20
 		if replicas == 0 {
@@ -152,6 +153,12 @@ func soakSpec(prefix string, persistent bool, replicas int32) {
 
 		GinkgoWriter.Printf("SOAK summary: %d rounds, %d faults injected, %d upgrades, in %s\n", stats.rounds,
 			stats.faults, stats.upgrades, time.Since(started).Round(time.Second))
+		GinkgoWriter.Printf("SOAK partitions: %d injected, %d that nothing flagged\n", fx.partitions,
+			fx.unprovenPartitions)
+		if fx.partitions >= 4 {
+			Expect(fx.unprovenPartitions*2).To(BeNumerically("<=", fx.partitions),
+				"most of the %d partitions had no visible effect: the fault is not being injected", fx.partitions)
+		}
 		Expect(stats.faults).To(BeNumerically(">=", minTotalDisruptions),
 			"the soak injected only %d faults; expected continuous disruption", stats.faults)
 		fx.checkProbe("the whole soak", started, time.Now(), fx.soakLimits(), stats.faults)
