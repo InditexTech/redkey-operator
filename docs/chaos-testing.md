@@ -88,8 +88,8 @@ logs them, and records an action count that the spec asserts to prove disruption
 
 ## Scenarios
 
-The suite is organized into top-level `Describe` blocks. *Chaos Under Load* and *Topology Corruption
-Recovery* create clusters without replicas; the scenarios for clusters with replicas
+The suite is organized into top-level `Describe` blocks. *Chaos Under Load*, *Topology Corruption
+Recovery* and the scale-up that loses pod 0 create clusters without replicas; the scenarios for clusters with replicas
 [follow them](#clusters-with-replicas-label-chaos-replicated). Every *Chaos Under Load* scenario
 starts a k6 load deployment, runs `CHAOS_ITERATIONS` iterations of fault injection, and verifies the cluster recovers
 (`status.phase == Ready`, the operator observed the latest spec, the highest-sequence config is
@@ -129,6 +129,21 @@ all 16384 slots assigned and no node in a fail state.
 | Slot ownership conflict | Removes a slot from all nodes and reassigns it inconsistently to two different primaries. |
 | Mid-migration slots | Leaves a slot in `migrating`/`importing` state across two nodes, simulating an interrupted resharding. |
 | Primary → replica demotion | Flushes a primary's slots and forces it to replicate another primary. |
+
+### Scale-up without replicas, pod 0 lost (`Label: chaos, scale-up`)
+
+An ephemeral cluster without replicas, with 3 primaries, is scaled up to 4 under k6 load and the client
+probe, and pod 0 is deleted as soon as the Redkey enters the `Rebalancing` substatus. The primary that is
+lost takes its data with it, by design; the spec requires the cluster to recover (Ready, Healthy, the
+requested topology, a client that can write and read) and every control key outside the slots of the lost
+primary to survive, with the same check as the [ephemeral soak without replicas](#soak-without-replicas-ephemeral-label-chaos-soak).
+It does not check the client limits.
+
+It replays on purpose a state that the soak reached by chance: pod 0 comes back empty and does not know the
+other nodes until the gossip reaches it, and Robin must not take it for the cluster. Robin read the membership
+from it, and reset the live primaries (redkey-robin#121), and covered the slots of the lost primary and ran
+`redis-cli --cluster fix` through it, so it took the slots of a live primary with no migration (redkey-robin#123).
+It needs a Robin with both fixes.
 
 ### Clusters with replicas (`Label: chaos, replicated`)
 
@@ -589,7 +604,7 @@ has specs, each on its own runner and cluster, so a group that has none is not r
 | Job | Specs | Cluster |
 | --- | ----- | ------- |
 | `replicas` | `<filter> && replicated && !soak && !drain` | Single-node Kind. The specs for clusters with replicas except the soak and the node drains, which have their own job. It is not the `replicas` label, which only selects the 3 specs that change the replicas per primary. |
-| `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
+| `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`) and the [scale-up that loses pod 0](#scale-up-without-replicas-pod-0-lost-label-chaos-scale-up), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
 | `soak` | `<filter> && soak && replicated` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
 | `soak-noreplicas` | `<filter> && soak && !replicated` | Single-node Kind. The two [soaks without replicas](#soak-without-replicas-label-chaos-soak-persistent), the persistent one and the [ephemeral one](#soak-without-replicas-ephemeral-label-chaos-soak), one after the other, in a job of their own so that the soak job does not take longer and a full run keeps its time. |
 | `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
@@ -649,14 +664,14 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 60 | Every spec. It is what `level=full` runs. |
+| Everything | `chaos` | 61 | Every spec. It is what `level=full` runs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
 | Cluster | `replicated` | 47 | Clusters with replicas (one per primary), soak and node drains included. |
 | | `r2` | 1 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
 | | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
 | Area | `ready` | 6 | Faults on a Ready cluster. |
-| | `scale-up` | 6 | A scale-up interrupted by faults. |
+| | `scale-up` | 7 | A scale-up interrupted by faults. |
 | | `scale-down` | 5 | A scale-down interrupted by faults. |
 | | `replicas` | 3 | Changing the replicas per primary (1 → 2 → 1). |
 | | `upgrade` | 8 | A Rolling N+1 upgrade with faults. |

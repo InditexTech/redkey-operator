@@ -386,17 +386,12 @@ func (fx *replicatedFixture) activeSubstatus() string {
 	return configs[len(configs)-1].Status.Substatus.Status
 }
 
-// waitForSubstatus polls the active config's substatus until match accepts it and returns it.
-func (fx *replicatedFixture) waitForSubstatus(
-	what string, interval time.Duration, match func(substatus string) bool,
-) string {
+// waitForSubstatus polls the active config's substatus until match accepts it.
+func (fx *replicatedFixture) waitForSubstatus(what string, interval time.Duration, match func(substatus string) bool) {
 	By(fmt.Sprintf("waiting for %s", what))
-	var seen string
 	Eventually(func() bool {
-		seen = fx.activeSubstatus()
-		return match(seen)
+		return match(fx.activeSubstatus())
 	}, 10*time.Minute, interval).Should(BeTrue(), "%s was not observed", what)
-	return seen
 }
 
 // restartRobin deletes the Robin pod and waits until a new one is Ready.
