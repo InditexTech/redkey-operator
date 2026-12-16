@@ -385,6 +385,7 @@ K6_IMG ?= localhost:$(REGISTRY_PORT)/redkey-k6:dev
 # CHAOS_CLIENT_LIMITS_FACTOR: multiplies every client limit, for a runner slower than the one they were calibrated on (default 1).
 # CHAOS_TIMEOUT: bounds the whole Ginkgo run, as a Go duration (default 180m in one process, 120m in parallel).
 #   Raise it when the soak runs for hours.
+# CHAOS_BIGDATA_MIB: MiB of data per primary of the specs labelled bigdata (default 256), which run with LABEL=bigdata.
 CHAOS_ITERATIONS ?=
 CHAOS_SOAK_DURATION ?=
 CHAOS_SEED ?=
@@ -395,6 +396,12 @@ CHAOS_DISRUPTION_REBALANCE_INTERVAL ?=
 CHAOS_CLIENT_LIMITS ?=
 CHAOS_CLIENT_LIMITS_FACTOR ?=
 CHAOS_TIMEOUT ?=
+CHAOS_BIGDATA_MIB ?=
+
+# CHAOS_LABEL_FILTER is the Ginkgo label filter of make test-chaos. Every spec carries the label chaos (the suite
+# has it), and the bigdata ones are opt in: they hold hundreds of MiB per primary and are left out unless LABEL
+# names bigdata.
+CHAOS_LABEL_FILTER = $(if $(findstring bigdata,$(LABEL)),$(LABEL),($(or $(LABEL),chaos)) && !bigdata)
 
 # CHAOS_ENV collects all chaos env vars that are set, to forward them to the test process.
 CHAOS_ENV = IMAGE_OPERATOR=$(IMAGE_OPERATOR) IMAGE_ROBIN=$(IMAGE_ROBIN) K6_IMG=$(K6_IMG)
@@ -407,6 +414,7 @@ CHAOS_ENV += $(if $(CHAOS_DISRUPTION_INTERVAL),CHAOS_DISRUPTION_INTERVAL=$(CHAOS
 CHAOS_ENV += $(if $(CHAOS_DISRUPTION_REBALANCE_INTERVAL),CHAOS_DISRUPTION_REBALANCE_INTERVAL=$(CHAOS_DISRUPTION_REBALANCE_INTERVAL),)
 CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS),CHAOS_CLIENT_LIMITS=$(CHAOS_CLIENT_LIMITS),)
 CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS_FACTOR),CHAOS_CLIENT_LIMITS_FACTOR=$(CHAOS_CLIENT_LIMITS_FACTOR),)
+CHAOS_ENV += $(if $(CHAOS_BIGDATA_MIB),CHAOS_BIGDATA_MIB=$(CHAOS_BIGDATA_MIB),)
 
 .PHONY: k6-build
 k6-build: ## Build the k6 load-generator image used by chaos tests.
@@ -425,13 +433,13 @@ test-chaos: manifests generate fmt vet setup-test-chaos kind kustomize k6-build 
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply --server-side -f -
 ifeq ($(TEST_PARALLEL_PROCESS),1)
 	$(CHAOS_ENV) go test ./test/chaos/ -v -ginkgo.v \
-		$(if $(LABEL),-ginkgo.label-filter='$(LABEL)',) \
+		-ginkgo.label-filter='$(CHAOS_LABEL_FILTER)' \
 		-ginkgo.timeout=$(or $(CHAOS_TIMEOUT),180m) \
 		-timeout $(or $(CHAOS_TIMEOUT),180m)
 else
 	$(CHAOS_ENV) go run github.com/onsi/ginkgo/v2/ginkgo \
 		-v -procs=$(TEST_PARALLEL_PROCESS) \
-		$(if $(LABEL),--label-filter='$(LABEL)',) \
+		--label-filter='$(CHAOS_LABEL_FILTER)' \
 		--timeout=$(or $(CHAOS_TIMEOUT),120m) \
 		./test/chaos/
 endif

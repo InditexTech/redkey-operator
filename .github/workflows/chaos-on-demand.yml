@@ -5,7 +5,7 @@
 # `gh workflow run chaos-on-demand.yml`, against any Robin branch, tag or commit. It is never started
 # by a push or a pull request: it takes hours and the PR checks already take about two.
 #
-# The level says what to run (full, smoke, soak or drain) and the optional label narrows it. A plan job
+# The level says what to run (full, smoke, soak, drain or bigdata) and the optional label narrows it. A plan job
 # counts the specs that each group would run (Ginkgo dry run, no cluster) and starts only the groups
 # that have any, each on its own runner:
 #   - replicas:   the specs for clusters with replicas that are neither a soak nor a node drain, on a
@@ -19,6 +19,9 @@
 #   - drain:      the node drains, on a Kind cluster with 1 control plane and 7 workers;
 #   - smoke:      the level of the same name, a handful of representative specs of every area, all on one
 #                 single-node cluster. It is the only group of its level: smoke is not split by replicas.
+#   - bigdata:    the level of the same name, the specs of a cluster with replicas that holds a large dataset
+#                 (256 MiB per primary unless bigdata-mib says otherwise). The level has no other group: the
+#                 specs are in the replicas group, and the full level does not run them.
 name: Chaos tests on demand
 permissions:
   contents: read
@@ -31,12 +34,16 @@ on:
         type: string
         default: main
       level:
-        description: "What to run. full: every spec (the replicas, noreplicas, soak, soak-noreplicas and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only that group (soak runs the soaks with and without replicas as two jobs)"
+        description: "What to run. full: every spec (the replicas, noreplicas, soak, soak-noreplicas and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only that group (soak runs the soaks with and without replicas as two jobs). bigdata: the specs with a large dataset (bigdata-mib per primary), which full does not run"
         type: choice
-        options: [full, smoke, soak, drain]
+        options: [full, smoke, soak, drain, bigdata]
         default: full
       label:
-        description: "Optional Ginkgo label filter that narrows the level (level AND label), combinable with && || ! and (). Empty runs the level as it is. Labels: smoke (representative specs), replicated (clusters with replicas), load (older scenarios, clusters without replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, purge, nopurge, topology; chaos is every spec"
+        description: "Optional Ginkgo label filter that narrows the level (level AND label), combinable with && || ! and (). Empty runs the level as it is. Labels: smoke (representative specs), replicated (clusters with replicas), load (older scenarios, clusters without replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, purge, nopurge, topology, bigdata (large dataset, which only level bigdata runs); chaos is every spec"
+        type: string
+        default: ''
+      bigdata-mib:
+        description: MiB of data per primary in the bigdata level (CHAOS_BIGDATA_MIB). Empty is 256; a hosted runner has 16 GB for the cluster, the operators and the load
         type: string
         default: ''
       soak-duration:
@@ -92,6 +99,7 @@ jobs:
         INPUT_SOAK: ${{ inputs.soak-duration }}
         INPUT_SEED: ${{ inputs.seed }}
         INPUT_FACTOR: ${{ inputs.limits-factor }}
+        INPUT_BIGDATA_MIB: ${{ inputs.bigdata-mib }}
       run: |
         fail() { echo "::error::$1"; exit 1; }
 
@@ -120,11 +128,12 @@ jobs:
         # as smoke, a single group).
         level="${INPUT_LEVEL:-full}"
         case "${level}" in
-          full) level_label=chaos ;;
+          full) level_label='chaos && !bigdata' ;;
           smoke) level_label=smoke ;;
           soak) level_label=soak ;;
           drain) level_label=drain ;;
-          *) fail "level is not one of full, smoke, soak or drain: ${level}" ;;
+          bigdata) level_label=bigdata ;;
+          *) fail "level is not one of full, smoke, soak, drain or bigdata: ${level}" ;;
         esac
         label="${INPUT_LABEL}"
         label_re='^[A-Za-z0-9 ,&|!()_.:-]+$'
@@ -141,6 +150,9 @@ jobs:
         factor_re='^[0-9]+(\.[0-9]+)?$'
         [[ -z "${INPUT_FACTOR}" || "${INPUT_FACTOR}" =~ ${factor_re} ]] || fail "limits-factor is not a number: ${INPUT_FACTOR}"
 
+        # A whole number of MiB per primary; it reaches the environment of the specs.
+        [[ -z "${INPUT_BIGDATA_MIB}" || "${INPUT_BIGDATA_MIB}" =~ ^[1-9][0-9]{0,3}$ ]] \
+          || fail "bigdata-mib is not a whole number of MiB (1 to 9999): ${INPUT_BIGDATA_MIB}"
         seed="${INPUT_SEED}"
         if [[ -z "${seed}" ]]; then
           seed="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
@@ -225,6 +237,7 @@ jobs:
       CHAOS_SOAK_DURATION: ${{ inputs.soak-duration }}
       CHAOS_CLIENT_LIMITS: ${{ inputs.client-limits }}
       CHAOS_CLIENT_LIMITS_FACTOR: ${{ inputs.limits-factor }}
+      CHAOS_BIGDATA_MIB: ${{ inputs.bigdata-mib }}
       CHAOS_TIMEOUT: 320m
       # A failed spec leaves its namespace, which is where the diagnostics are collected from.
       CHAOS_KEEP_NAMESPACE_ON_FAILED: 'true'
@@ -316,6 +329,7 @@ jobs:
           echo "- Operator: \`${GITHUB_REF_NAME}\` at \`$(git rev-parse --short HEAD)\`"
           echo "- Robin: \`${ROBIN_REF}\` at \`${ROBIN_SHA:0:12}\`"
           echo "- Soak duration: \`${CHAOS_SOAK_DURATION:-default}\`, client limits: \`${CHAOS_CLIENT_LIMITS}\` x \`${CHAOS_CLIENT_LIMITS_FACTOR}\`"
+          echo "- Data per primary of the bigdata specs: \`${CHAOS_BIGDATA_MIB:-256}\` MiB"
           if [[ -f "${log}" ]]; then
             echo
             echo '```'

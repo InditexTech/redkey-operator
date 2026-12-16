@@ -49,6 +49,14 @@ const (
 	// EnvClientLimitsFactor multiplies every client limit (a number greater than 0, e.g. 2), for a
 	// runner that is slower than the one the limits were calibrated on.
 	EnvClientLimitsFactor = "CHAOS_CLIENT_LIMITS_FACTOR"
+	// EnvBallastKeys and EnvBallastSize set the data without TTL that the specs of the clusters with replicas
+	// write before each spec: how many keys, and the size of each value in bytes (DefaultBallastKeys and
+	// DefaultBallastSize when unset).
+	EnvBallastKeys = "CHAOS_BALLAST_KEYS"
+	EnvBallastSize = "CHAOS_BALLAST_SIZE"
+	// EnvBigdataMiB sets the data that each primary holds in the specs of the bigdata variant, in MiB
+	// (DefaultBigdataMiB when unset). The recovery timeouts grow with it (see BigdataTimeoutFactor).
+	EnvBigdataMiB = "CHAOS_BIGDATA_MIB"
 )
 
 // Default images and tunables.

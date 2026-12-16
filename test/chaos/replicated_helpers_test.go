@@ -29,20 +29,27 @@ import (
 // nodes report, and the ordinal is used only to know which pods a scale-down removes.
 
 const (
-	// ballastKeys and ballastSize are the data without TTL written before each spec, so
-	// synchronizations and slot migrations move real data. They fit the memory of the nodes together
-	// with the k6 load, which has a TTL and is what volatile-lru evicts.
-	ballastKeys = 60000
-	ballastSize = 1024
-
 	// replicatedK6VUs are the virtual users of the k6 load on clusters with replicas; the persistent
 	// ones use fewer because every write also goes to the AOF.
-	replicatedK6VUs  = 4
-	persistentK6VUs  = 2
-	probeName        = "probe"
-	recoveryPoll     = 3 * time.Second
+	replicatedK6VUs = 4
+	persistentK6VUs = 2
+	probeName       = "probe"
+	recoveryPoll    = 3 * time.Second
+)
+
+// The recovery timeouts are variables because the bigdata variant scales them with its dataset (see
+// scaleTimeoutsForDataset).
+var (
 	recoveryTimeout  = 10 * time.Minute
 	podReplaceBudget = 5 * time.Minute
+)
+
+// ballastKeys and ballastSize are the data without TTL written before each spec, so synchronizations and
+// slot migrations move real data. They fit the memory of the nodes together with the k6 load, which has a
+// TTL and is what volatile-lru evicts. CHAOS_BALLAST_KEYS and CHAOS_BALLAST_SIZE change them.
+var (
+	ballastKeys = framework.BallastKeys()
+	ballastSize = framework.BallastSize()
 )
 
 // smokeIf labels a spec generated in a loop as part of the smoke level only when it is the
@@ -67,6 +74,9 @@ type replicatedFixture struct {
 	probe  *e2e.WriterPod
 	// nodeTimeout is the cluster-node-timeout of the cluster, which the client limits are relative to.
 	nodeTimeout time.Duration
+	// logOnly makes checkProbe log what the client probe saw without comparing it with the client limits,
+	// which were calibrated with the regular dataset (see the bigdata variant).
+	logOnly bool
 	// partitionChecked and partitionOK record whether the pods can be partitioned (partitionPossible).
 	partitionChecked bool
 	partitionOK      bool
@@ -84,6 +94,12 @@ type replicatedFixture struct {
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
 // the control keys and the ballast, and waits until every replica holds the control keys.
 func newReplicatedFixture(prefix string, opts framework.ClusterOptions) *replicatedFixture {
+	return newReplicatedFixtureWithBallast(prefix, opts, ballastKeys, ballastSize)
+}
+
+// newReplicatedFixtureWithBallast is newReplicatedFixture with the given ballast: how many keys and the size
+// in bytes of each value.
+func newReplicatedFixtureWithBallast(prefix string, opts framework.ClusterOptions, keys, size int) *replicatedFixture {
 	fx := &replicatedFixture{
 		primaries:   int(opts.Primaries),
 		replicas:    int(opts.ReplicasPerPrimary),
@@ -103,7 +119,7 @@ func newReplicatedFixture(prefix string, opts framework.ClusterOptions) *replica
 	By("writing control keys and ballast")
 	pod := clusterName + "-0"
 	Expect(framework.SeedControlKeys(fx.ns(), pod, framework.ControlKeyCount)).To(Succeed())
-	Expect(framework.SeedBallast(ctx, fx.ns(), pod, ballastKeys, ballastSize)).To(Succeed())
+	Expect(framework.SeedBallast(ctx, fx.ns(), pod, keys, size)).To(Succeed())
 	fx.ranges = fx.topology().SlotRanges()
 	fx.nodeTimeout = framework.NodeTimeout(ctx, fx.ns(), pod)
 	fx.expectControlData()
@@ -317,7 +333,7 @@ func (fx *replicatedFixture) checkProbe(what string, from, to time.Time, limits 
 		w.Failed, w.Gap.Round(100*time.Millisecond), w.Streak)
 
 	mode := framework.GetClientLimitsMode()
-	if mode == framework.LimitsOff {
+	if mode == framework.LimitsOff || fx.logOnly {
 		return
 	}
 	allowance := limits.Allow(faults, fx.nodeTimeout, framework.GetClientLimitsFactor())

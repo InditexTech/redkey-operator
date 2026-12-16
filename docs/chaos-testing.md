@@ -513,6 +513,58 @@ A readiness that reports not ready until the cluster is healthy is a separate pi
 exists these specs should require the second eviction to be blocked until the first shard is
 redundant again.
 
+#### Large datasets (`Label: bigdata, replicated`)
+
+The other specs hold about 60 MB (60 000 keys of 1 KiB), which a replica synchronizes in a few seconds.
+What depends on the size of the data (the full synchronization of a replica, the migration of slots,
+the fork and its copy on write, the time that a shard stays without a second copy) takes longer on a
+cluster that holds real data, and the specs of this variant make it long enough to be seen. They are
+the same operations on the same fixture, with `CHAOS_BIGDATA_MIB` MiB **per primary** (256 by
+default, 768 MiB in the cluster) written with `redis-benchmark`, and `maxmemory` and the memory limit
+of the nodes follow the size (`maxmemory` 1.1 times the data plus 140 MiB for the load with TTL, and a
+limit twice that, for the copy on write of the fork).
+
+| Spec | What it does |
+| ---- | ------------ |
+| Replica deleted | Its whole shard is synchronized again from the primary, under load. |
+| Primary deleted | The replica takes the shard over and the new pod synchronizes from it. |
+| Upgrade | A Rolling N+1 upgrade: the reserve pods of each shard synchronize the whole shard. The time of each synchronization is logged (`BIGDATA upgrade, shard N: the reserve pods synchronized in <t>`). |
+| Scale-up 3→4 | The slots that the new primary takes are migrated with their data. |
+| Scale-down 4→3 | The slots of the removed primary are migrated away. The total of the data does not change. |
+
+The size is the data of each primary in a cluster of three, so when the cluster grows to four primaries
+each holds less, and it holds the same again after it shrinks. The recovery timeouts are the regular
+ones up to 256 MiB per primary and grow in proportion above it.
+
+They are **not part of `level=full`** (nor of `make test-chaos` with no label), because they take
+longer and need much more memory, and they run on their own: `make test-chaos LABEL=bigdata`, or
+`level=bigdata` of the workflow. They log what they measured, and they do not enforce the
+[client limits](#client-limits), which were calibrated with the regular dataset (the probe is logged
+with `PROBE` as always):
+
+- `BIGDATA <operation>: N MiB per primary (M MiB in the cluster), took <t>`;
+- `RECOVERY` and `REDUNDANCY` as in [Recovery time](#recovery-time), where `REDUNDANCY` is the time
+  until every replica was linked again, which is what grows with the size of the data.
+
+They require what every spec requires, and also that **no Redis container was restarted**: the data and
+the fork of a synchronization must fit the memory of the nodes.
+
+The first measurements, on a Kind cluster with 256 MiB per primary on a workstation (a single run
+of each spec, none enforced):
+
+| Spec | Whole window | Replica linked again | Client |
+| ---- | ------------ | -------------------- | ------ |
+| Replica deleted | 1 min 24 s (35 s with 60 MB) | 1 min 4 s | 0 failed writes of 1 351 |
+| Primary deleted | 1 min 47 s | 1 min 26 s | 3 failed of 1 551, longest 5.1 s without an acknowledged write |
+| Upgrade | 2 min 48 s | each shard synchronized in 13 to 16 s | 2 failed of 2 698 |
+| Scale-up | 46 s | | 2 failed of 744 |
+| Scale-down | 57 s | | 0 failed of 885 |
+
+The memory is what limits the size. At 256 MiB, six pods hold 1.5 GiB of data, plus the two pods of
+the reserve of an upgrade and the fork of every synchronization; a hosted runner (4 vCPUs and 16 GB)
+fits that, and 1 GiB per primary needs a machine with more memory (`CHAOS_BIGDATA_MIB=1024`
+locally, or the `bigdata-mib` input of the workflow).
+
 ## How to run
 
 The chaos suite needs a Kubernetes cluster plus the operator, Robin and k6 images. By default it
@@ -557,6 +609,10 @@ make test-chaos LABEL='soak && !replicated' CHAOS_SOAK_DURATION=15m
 
 # The node drains, in a multi-node Kind cluster created for them
 make test-chaos-drain
+
+# The specs with a large dataset (256 MiB per primary; opt in, no other filter runs them)
+make test-chaos LABEL=bigdata
+make test-chaos LABEL=bigdata CHAOS_BIGDATA_MIB=1024
 ```
 
 The multi-node Kind cluster (one control plane and seven workers) needs the host's
@@ -616,12 +672,13 @@ gh workflow run chaos-on-demand.yml --ref feature/my-operator-branch -f label=ab
 | Input | Default | Description |
 | ----- | ------- | ----------- |
 | `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
-| `level` | `full` | What to run. `full` is every spec (the `replicas`, `noreplicas`, `soak`, `soak-noreplicas` and `drain` jobs, each on its own runner) and is what a release needs; `smoke` is a handful of representative specs in one job; `soak` (the two soak jobs) and `drain` run only that group. |
+| `level` | `full` | What to run. `full` is every spec except the `bigdata` ones (the `replicas`, `noreplicas`, `soak`, `soak-noreplicas` and `drain` jobs, each on its own runner) and is what a release needs; `smoke` is a handful of representative specs in one job; `soak` (the two soak jobs) and `drain` run only that group; `bigdata` runs the [large dataset](#large-datasets-label-bigdata-replicated) specs, in the `replicas` job. |
 | `label` | *(empty)* | Optional Ginkgo label filter that narrows the level (`level && label`), combinable with `&&`, `\|\|`, `!` and parentheses (`upgrade`, `persistent`, `abrupt && !soak`, ...). Empty runs the level as it is. The labels are in [Labels and levels](#labels-and-levels), and `Plan` prints them when the filter selects no spec. |
 | `soak-duration` | `1h` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). The default of the suite itself, for a local `make test-chaos`, stays at 20 minutes. |
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
 | `client-limits` | `enforce` | `CHAOS_CLIENT_LIMITS`: `enforce`, `warn` or `off`. |
 | `limits-factor` | `1` | `CHAOS_CLIENT_LIMITS_FACTOR`. |
+| `bigdata-mib` | *(empty, 256)* | `CHAOS_BIGDATA_MIB`: MiB of data per primary of the `bigdata` level. |
 
 A first job, `Plan`, validates the inputs and counts the specs that the filter selects (the level
 narrowed by the label; a Ginkgo dry run, without a cluster). It starts one job for each group that
@@ -629,7 +686,7 @@ has specs, each on its own runner and cluster, so a group that has none is not r
 
 | Job | Specs | Cluster |
 | --- | ----- | ------- |
-| `replicas` | `<filter> && replicated && !soak && !drain` | Single-node Kind. The specs for clusters with replicas except the soak and the node drains, which have their own job. It is not the `replicas` label, which only selects the 3 specs that change the replicas per primary. |
+| `replicas` | `<filter> && replicated && !soak && !drain` | Single-node Kind. The specs for clusters with replicas except the soak and the node drains, which have their own job, and, at `level=bigdata`, the [large dataset](#large-datasets-label-bigdata-replicated) specs. It is not the `replicas` label, which only selects the 3 specs that change the replicas per primary. |
 | `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`) and the [scale-up that loses pod 0](#scale-up-without-replicas-pod-0-lost-label-chaos-scale-up), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
 | `soak` | `<filter> && soak && replicated` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
 | `soak-noreplicas` | `<filter> && soak && !replicated` | Single-node Kind. The two [soaks without replicas](#soak-without-replicas-label-chaos-soak-persistent), the persistent one and the [ephemeral one](#soak-without-replicas-ephemeral-label-chaos-soak), one after the other, in a job of their own so that the soak job does not take longer and a full run keeps its time. |
@@ -690,9 +747,9 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 61 | Every spec. It is what `level=full` runs. |
+| Everything | `chaos` | 66 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 61 specs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
-| Cluster | `replicated` | 47 | Clusters with replicas (one per primary), soak and node drains included. |
+| Cluster | `replicated` | 52 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
 | | `r2` | 1 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
 | | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
@@ -705,6 +762,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | Storage | `persistent` | 9 | Clusters with persistent volumes. |
 | Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
 | Environment | `drain` | 2 | Node drains. They need the Kind cluster with 7 workers, so they run in their own job. |
+| Size | `bigdata` | 5 | A replica, a primary, an upgrade, a scale-up and a scale-down with a large dataset. Only `level=bigdata` and `LABEL=bigdata` run them; see [Large datasets](#large-datasets-label-bigdata-replicated). |
 
 What to run when:
 
@@ -715,8 +773,10 @@ What to run when:
 - **A change in how a cluster without replicas scales or rebalances:** `label=nopurge` (or `load`).
   The smoke level has one of those specs, with purge; the no-purge ones take 12 to 29 minutes each and
   are what found the defects of that path.
-- **A release, or a change that touches several areas:** `level=full`, which is every spec, with the
-  soak at its default hour and the node drains as their own job.
+- **A release, or a change that touches several areas:** `level=full`, which is every spec but the
+  large dataset ones, with the soak at its default hour and the node drains as their own job.
+- **A change that depends on how much data a node holds** (replication, the migration of slots, the
+  memory of the nodes): `level=bigdata`, with `bigdata-mib` to change the size.
 - **Only the soak or only the node drains:** `level=soak` or `level=drain`, and a label narrows them,
   for example `level=soak` with `label=persistent` for the persistent soaks, or with `label=!replicated`
   for the one without replicas.
@@ -794,12 +854,14 @@ of `workflow_dispatch` themselves can only be tried once the workflow is on the 
 | `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
 | `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit, for a runner slower than the one they were calibrated on (for example `2`). |
 | `CHAOS_TIMEOUT` | `180m` (`120m` with `TEST_PARALLEL_PROCESS` above 1) | Time limit of the whole Ginkgo run, as a Go duration. Raise it when the soak lasts hours (for example `CHAOS_TIMEOUT=330m`). |
+| `CHAOS_BIGDATA_MIB` | `256` | MiB of data on each primary of the [`bigdata` specs](#large-datasets-label-bigdata-replicated), in a cluster of three primaries. The recovery timeouts grow in proportion above 256. |
+| `CHAOS_BALLAST_KEYS`, `CHAOS_BALLAST_SIZE` | `60000`, `1024` | Number of keys without TTL that the regular specs write before each spec, and the size of each value in bytes. |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |
 | `TEST_PARALLEL_PROCESS` | `1` | Number of parallel Ginkgo processes. Each process runs a scenario in its own isolated namespace with a dedicated operator, so higher values require proportionally more cluster resources. |
 | `REDIS_IMAGE_UPGRADE` | `redis:8.10-alpine` | Image the Rolling N+1 upgrade scenarios of clusters with replicas move the cluster to. |
-| `LABEL` | *(unset)* | Ginkgo label filter (`load`, `nopurge`, `topology`, `replicated`, `drain`, `chaos`, ...). |
+| `LABEL` | *(unset)* | Ginkgo label filter (`load`, `nopurge`, `topology`, `replicated`, `drain`, `chaos`, ...). The `bigdata` specs run only when it names `bigdata`: any other filter gets `&& !bigdata`. |
 
 ## Diagnosing failures
 
