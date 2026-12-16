@@ -166,6 +166,19 @@ func verifyClusterHealthy(namespace, clusterName string) {
 
 	By("verifying no nodes in fail state")
 	Expect(framework.AssertNoNodesInFailState(ctx, k8sClientset, namespace, clusterName)).To(Succeed())
+
+	By("verifying the operator and Robin did not misbehave")
+	expectControlPlaneHealthy(namespace, clusterName, "the run")
+}
+
+// expectControlPlaneHealthy fails the spec when the operator or Robin misbehaved (see
+// framework.ControlPlaneProblems). It fails with the plain text of the problems, which include the log of the
+// container that restarted, because the formatting of a failed Expect would escape and cut it.
+func expectControlPlaneHealthy(namespace, clusterName, when string) {
+	GinkgoHelper()
+	if err := framework.RequireControlPlaneHealthy(ctx, k8sClientset, namespace, clusterName); err != nil {
+		Fail(fmt.Sprintf("checking the operator and Robin after %s: %v", when, err))
+	}
 }
 
 // scaleDirection returns a human-readable label for the scaling direction between the current and

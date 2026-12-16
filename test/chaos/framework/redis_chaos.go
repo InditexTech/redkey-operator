@@ -59,8 +59,12 @@ func DeleteRandomRedisPods(
 	return deleted, nil
 }
 
-// DeleteRobinPods requests deletion of all robin pods for the cluster.
+// DeleteRobinPods requests deletion of all robin pods for the cluster. It fails first when Robin misbehaved,
+// because the new pod would start with a clean record.
 func DeleteRobinPods(ctx context.Context, clientset kubernetes.Interface, namespace, clusterName string) error {
+	if err := RequireRobinHealthy(ctx, clientset, namespace, clusterName); err != nil {
+		return err
+	}
 	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: RobinPodsSelector(clusterName),
 	})
@@ -78,6 +82,9 @@ func DeleteRobinPods(ctx context.Context, clientset kubernetes.Interface, namesp
 
 // ScaleRobinDown scales the robin deployment to 0 replicas and waits for its pods to disappear.
 func ScaleRobinDown(ctx context.Context, clientset kubernetes.Interface, namespace, clusterName string) error {
+	if err := RequireRobinHealthy(ctx, clientset, namespace, clusterName); err != nil {
+		return err
+	}
 	return scaleRobinDeploymentNative(ctx, clientset, namespace, clusterName, 0)
 }
 
