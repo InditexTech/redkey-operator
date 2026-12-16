@@ -1,0 +1,33 @@
+test/chaos/framework/recovery_test.go
+  s_00d6d1a4b466b8::t_ae3112e3fddc72 21-23
+  s_00d6d1a4b466b8::t_cc6e118679966a 1-20,24-58
+test/chaos/framework/recovery.go
+  s_00d6d1a4b466b8::t_33917a6d6540ba 1-67
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_9294f169c9b6a0 166-167,171,182-183,190,192,194-218
+  s_00d6d1a4b466b8::t_b35cec039a4d61 721
+  s_00d6d1a4b466b8::t_22154e4e97a3e7 79-81
+  s_00d6d1a4b466b8::t_bba1523f4cecc6 343
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_c7cf1453b8c43e 42
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_140ac57eb32fd3 344-347
+  s_00d6d1a4b466b8::t_6f152b894a77ca 326-343,348-350
+  s_00d6d1a4b466b8::t_20f83531e870cc 351
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "a55ee27dfd2a918ea1ec6c8e6439885d73246dbe",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
