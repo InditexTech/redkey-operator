@@ -395,6 +395,9 @@ It prints three tables:
 
 The log may have the timestamps that GitHub puts before each line and the colors of Ginkgo.
 
+The summary of every job of the workflow has the same three tables for its own log, in a collapsed
+section, so the data of a run is there without downloading anything.
+
 #### Soak (`Label: chaos, replicated, soak`)
 
 The scenarios above each inject a fault once. The soak keeps one cluster under k6 load and the client
@@ -864,7 +867,10 @@ runs, add or remove the `smoke` label of a spec (`smokeIf` does it for a spec ge
 
 The summary of each job lists the Ginkgo result (`Ran N of M Specs`, the failed specs), the
 operator and Robin commits, the seed, the client limit warnings and, in the drain job, the outcome of
-each second eviction.
+each second eviction. A collapsed section, *Client limits and recoveries per kind of window*, has the
+tables of [Calibrating from the logs](#calibrating-from-the-logs) for that job, so a run that passes
+leaves its data without anyone downloading its log; to put several jobs together, give their logs to
+`chaoslog` at once.
 
 When a job fails or is cancelled it uploads the artifact `chaos-<group>-<run id>` (kept for 14 days):
 
