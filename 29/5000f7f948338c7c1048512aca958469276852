@@ -1,0 +1,71 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_38095b44440733 14
+test/chaos/framework/recovery_limits.go
+  s_00d6d1a4b466b8::t_6ac764efd89063 66-75
+  s_00d6d1a4b466b8::t_8b3e5e6a48f285 1-37,40-65,76-88,95-126
+  s_00d6d1a4b466b8::t_f9c8eeb472e49e 38-39
+  s_00d6d1a4b466b8::t_91d24e272d6ab5 89-94
+test/chaos/framework/client_limits.go
+  s_00d6d1a4b466b8::t_e838816c726896 90
+  s_00d6d1a4b466b8::t_f0662506629673 109-110,112
+  s_00d6d1a4b466b8::t_530cf23e218763 94-95,97
+  s_00d6d1a4b466b8::t_eba51dea92b20d 77
+  s_00d6d1a4b466b8::t_0aefe058023904 129-132
+  s_00d6d1a4b466b8::t_119e02fcf26ee6 148
+  s_00d6d1a4b466b8::t_6d266fbcaee36d 160
+  s_00d6d1a4b466b8::t_7e16141056ad3f 166-169
+  s_00d6d1a4b466b8::t_00142de81cb2ed 186
+  s_00d6d1a4b466b8::t_df198ea483493b 146-147,149
+  s_00d6d1a4b466b8::t_f676b2cee9f87f 75-76,78
+  s_00d6d1a4b466b8::t_c6e38f949a66cd 103-104,106
+  s_00d6d1a4b466b8::t_a38ae98e6c4f42 82-83,85
+  s_00d6d1a4b466b8::t_27898a01c8edcf 84
+  s_00d6d1a4b466b8::t_11c21d872e7f2e 122-125
+  s_00d6d1a4b466b8::t_d8e16bb1f2783d 154
+  s_00d6d1a4b466b8::t_b22041a427505f 49-51
+  s_00d6d1a4b466b8::t_a9f5f5958c35c9 105
+  s_00d6d1a4b466b8::t_884bc381014060 111
+  s_00d6d1a4b466b8::t_afa01a652d40ef 152-153,155
+  s_00d6d1a4b466b8::t_b9953201b45fdb 158-159,161
+  s_00d6d1a4b466b8::t_68158b6d305d60 184-185,187
+  s_00d6d1a4b466b8::t_faee64814716a9 189-192
+  s_00d6d1a4b466b8::t_041d56eae9394e 96
+  s_00d6d1a4b466b8::t_614bca1e0c4c51 88-89,91
+  s_00d6d1a4b466b8::t_70b9d548ede066 116-119
+test/chaos/replicated_upgrade_test.go
+  s_00d6d1a4b466b8::t_681ac70e858c3d 162
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_cb360508132e05 137-139
+  s_00d6d1a4b466b8::t_b85695f3d6ad4c 77-81
+  s_00d6d1a4b466b8::t_afbfe47d51b85f 388,396,404
+  s_00d6d1a4b466b8::t_8a1bcd15eb1b3f 383-384,386-387,389-395,397-403,405-424
+  s_00d6d1a4b466b8::t_4a2dc6945588e8 248-250
+test/chaos/framework/recovery_limits_test.go
+  s_00d6d1a4b466b8::t_ed57e9aff51c77 30
+  s_00d6d1a4b466b8::t_74cef13eebd3d6 62
+  s_00d6d1a4b466b8::t_1ff4e6a635a1ff 65
+  s_00d6d1a4b466b8::t_c7b3a2b43cc0c2 34,36-45
+  s_00d6d1a4b466b8::t_aec8094c643b9b 68
+  s_00d6d1a4b466b8::t_27a42dad1fc6c2 1-29,31-33,35,46-61,63-64,66-67,69-93
+test/chaos/replicated_scale_test.go
+  s_00d6d1a4b466b8::t_0a4c061192095e 141-142
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_819899691a0f8c 373-406
+  s_00d6d1a4b466b8::t_b4864f6df558f1 980-981
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "295000f7f948338c7c1048512aca958469276852",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
