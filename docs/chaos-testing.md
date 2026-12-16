@@ -323,6 +323,32 @@ record and the evidence of the old one would be lost. A pod that Kubernetes dele
 eviction, a drain) takes its evidence with it in the same way: a panic or a restart in the window in
 which that happens is not seen.
 
+#### Recovery time
+
+The client limits say what the clients saw; the recovery says how long the cluster took. Every
+`waitRecovered` (after each fault and operation of the specs of clusters with replicas and of the soaks)
+logs two lines:
+
+```text
+RECOVERY a primary redis-cluster-0: back 55.9s after the first fault, waited 41.9s (Ready 38s, roles 300ms, control keys 3.5s, client 100ms, control plane 0s)
+REDUNDANCY primary redis-cluster-0: 52.3s from the first fault until every replica was linked again
+```
+
+- **`back … after the first fault`**: from the injection of the first fault of the window until the
+  cluster is back. It is left out when the window had no fault (a scale or an upgrade without one).
+- **`waited … (stages)`**: how long the spec waited for the recovery, and its stages, in the order the
+  spec goes through them: the Redkey `Ready`, the roles with every replica linked, the control keys, a
+  client that writes and reads, and the operator and Robin.
+- **`REDUNDANCY`**: only for clusters with replicas. It is an **upper bound** of how long a shard was
+  left without a linked replica: the roles are verified only once every replica is linked, so the shard
+  cannot have been exposed for longer. In the window of an operation (a scale, an upgrade, a change of
+  replicas) the first fault lands while the operation runs, so the number includes the operation itself:
+  compare it with windows of the same kind, not with a fault on a Ready cluster. The node drains measure
+  the exposure exactly.
+
+Nothing is bounded yet: the lines are there to calibrate the limits, as the client limits were (#140), with
+runs in `warn` mode. They appear in the log of every job, whether it passes or fails.
+
 #### Soak (`Label: chaos, replicated, soak`)
 
 The scenarios above each inject a fault once. The soak keeps one cluster under k6 load and the client

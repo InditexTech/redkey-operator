@@ -76,6 +76,9 @@ type replicatedFixture struct {
 	// keys may be gone after the window in progress (see expectSurvivors).
 	lossy       bool
 	allowedLoss map[int]bool
+	// faultAt is when the first fault of the window in progress was injected, or zero when none was: the
+	// recovery is timed from it (see markFault and waitRecovered).
+	faultAt time.Time
 }
 
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
@@ -160,9 +163,12 @@ func (fx *replicatedFixture) expectControlData() {
 // slot ranges, every control key is served and replicated, and a client can write and read.
 func (fx *replicatedFixture) waitRecovered(what string) {
 	By(fmt.Sprintf("waiting for the cluster to recover from %s", what))
+	began := time.Now()
+	rec := framework.StartRecovery(began)
 	Expect(framework.WaitForChaosReady(
 		ctx, k8sClient, k8sClientset, fx.ns(), clusterName, chaosReadyTimeout,
 	)).To(Succeed(), "the Redkey did not become Ready after %s", what)
+	rec.Mark("Ready", time.Now())
 
 	Eventually(func(g Gomega) {
 		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
@@ -173,14 +179,43 @@ func (fx *replicatedFixture) waitRecovered(what string) {
 			g.Expect(t.SlotRanges()).To(Equal(fx.ranges), "the slot range of each shard must not change: %s", t)
 		}
 	}, recoveryTimeout, recoveryPoll).Should(Succeed(), "the roles did not recover after %s", what)
+	rolesAt := time.Now()
+	rec.Mark("roles", rolesAt)
 
 	if fx.lossy {
 		fx.expectSurvivors(what)
 	} else {
 		fx.expectControlData()
 	}
+	rec.Mark("control keys", time.Now())
 	fx.expectClient(what)
+	rec.Mark("client", time.Now())
 	fx.expectControlPlane("the recovery from " + what)
+	rec.Mark("control plane", time.Now())
+	fx.logRecovery(what, began, rolesAt, rec)
+}
+
+// markFault records the time of a fault that is about to be injected, if it is the first of the window in
+// progress, so that the recovery is timed from it.
+func (fx *replicatedFixture) markFault() {
+	if fx.faultAt.IsZero() {
+		fx.faultAt = time.Now()
+	}
+}
+
+// logRecovery logs how long the window took to recover (see framework.RecoveryLine) and starts a new one.
+// The redundancy is only said for a cluster with replicas, and it is an upper bound: the roles are only
+// verified once every replica is linked, so a shard cannot have been without one for longer.
+func (fx *replicatedFixture) logRecovery(what string, began, rolesAt time.Time, rec *framework.Recovery) {
+	var sinceFault, redundancy time.Duration
+	if !fx.faultAt.IsZero() {
+		sinceFault = time.Since(fx.faultAt)
+		if fx.replicas > 0 {
+			redundancy = rolesAt.Sub(fx.faultAt)
+		}
+	}
+	GinkgoWriter.Println(framework.RecoveryLine(what, sinceFault, time.Since(began), redundancy, rec))
+	fx.faultAt = time.Time{}
 }
 
 // expectControlPlane requires that neither the operator nor Robin misbehaved: no container of either was
@@ -305,6 +340,7 @@ func (fx *replicatedFixture) checkProbe(what string, from, to time.Time, limits 
 func (fx *replicatedFixture) deleteAndRecover(pod, what string, limits framework.ClientLimits) {
 	By(fmt.Sprintf("deleting %s (%s)", pod, what))
 	start := time.Now()
+	fx.markFault()
 	uid, err := framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), pod)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), pod, uid, podReplaceBudget)).To(Succeed())
@@ -682,6 +718,7 @@ func (fx *replicatedFixture) partitionPossible() bool {
 // victim, with the grace period or abruptly. It returns what awaitFaults needs to wait for the
 // faults to be over.
 func (fx *replicatedFixture) inject(plan faultPlan) []injected {
+	fx.markFault()
 	if plan.robin {
 		Expect(framework.DeleteRobinPods(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
 	}
