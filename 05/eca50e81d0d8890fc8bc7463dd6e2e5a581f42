@@ -1,0 +1,35 @@
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_79edbbf88cd071 389-394,398-402
+  s_00d6d1a4b466b8::t_93a936601e5709 403
+test/chaos/framework/logsummary.go
+  s_00d6d1a4b466b8::t_c978bee216edb9 183
+  s_00d6d1a4b466b8::t_f9bbe44a4c04da 82-87,91-92,96-97,101-105,115,129-131
+  s_00d6d1a4b466b8::t_f13779e3a5e200 132,260-267
+  s_00d6d1a4b466b8::t_0edd6ad4ce7dba 225-227
+  s_00d6d1a4b466b8::t_cc31c3c4194f75 204-206
+  s_00d6d1a4b466b8::t_3842eae93355c4 46-47,49-54
+  s_00d6d1a4b466b8::t_cceea85b3b572b 247-248
+  s_00d6d1a4b466b8::t_44c72fadf702b4 133
+test/chaos/framework/logsummary_test.go
+  s_00d6d1a4b466b8::t_c868da3b395b90 61-62,65,71-72,75-79,81,84-90,92-98,105-106,108,116-117,128-129,140-141
+  s_00d6d1a4b466b8::t_af56b5a1150750 14-15,19,23-26,29,32-36,39
+  s_00d6d1a4b466b8::t_b320a24240b0c2 91
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_ea4ccb5ca63119 47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "05eca50e81d0d8890fc8bc7463dd6e2e5a581f42",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
