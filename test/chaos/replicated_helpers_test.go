@@ -252,30 +252,72 @@ func (fx *replicatedFixture) beginWindow() {
 	fx.allowedLoss = map[int]bool{}
 }
 
-// noteLoss records, right after a fault is injected, the slots that its victim may take with it:
-// those it owned when the fault was planned and those that the rest of the cluster says it owns
-// now, which covers a slot handed to it between the two. It does nothing in a cluster that does not
-// lose its data.
+// lossObserveWindow is how long noteLoss keeps reading the views of the survivors after a fault: the victim is
+// flagged failing a node timeout after it was lost, and until then it may still be handed slots.
+const lossObserveWindow = 12 * time.Second
+
+// noteLoss records, right after a fault is injected, the slots that its victim may take with it: those it owned
+// when the fault was planned and those that the survivors say it owns, which covers a slot handed to it between
+// the plan and the loss, by a rebalance or a scale. A migration that completes as the pod is deleted is known at
+// once by the node that handed the slots over and a moment later by the others, so it reads the views of every
+// survivor, not of one, and goes on until the victim is flagged failing or is gone, which is when it can get no
+// more (redkey-operator#172). It does nothing in a cluster that does not lose its data.
 func (fx *replicatedFixture) noteLoss(plan faultPlan) {
 	if !fx.lossy || plan.loss == nil {
 		return
 	}
+	planned := map[int]bool{}
 	for _, slot := range framework.ExpandSlotRanges(plan.loss.slots) {
+		planned[slot] = true
 		fx.allowedLoss[slot] = true
 	}
-	out, _, err := e2e.ExecInPodContext(ctx, fx.ns(), plan.loss.peer, "", "redis-cli cluster nodes")
-	if err != nil {
-		GinkgoWriter.Printf("NOTE: cannot read the view of %s to find the slots of %s: %v\n", plan.loss.peer,
-			plan.victims, err)
-		return
+	victim := ""
+	if len(plan.victims) > 0 {
+		victim = plan.victims[0]
 	}
-	for _, n := range e2e.ParseClusterNodes(out) {
-		if n.ID == plan.loss.id {
-			for _, slot := range framework.ExpandSlotRanges(n.OwnedSlots()) {
-				fx.allowedLoss[slot] = true
+	start := time.Now()
+	late := map[int]bool{}
+	defer func() {
+		// How often a slot is handed to a victim after the fault was planned, which is what the survivors add.
+		GinkgoWriter.Printf("LOSS %s: %d slots owned when planned, %d more handed to it before it was lost (read for %s)\n",
+			plan.victims, len(planned), len(late), time.Since(start).Round(100*time.Millisecond))
+	}()
+	deadline := start.Add(lossObserveWindow)
+	for {
+		views := fx.survivorViews(victim)
+		if len(views) == 0 {
+			GinkgoWriter.Printf("NOTE: cannot read the view of any node to find the slots of %s\n", plan.victims)
+		}
+		for _, slot := range framework.SlotsOwnedBy(plan.loss.id, views) {
+			if !planned[slot] {
+				late[slot] = true
 			}
+			fx.allowedLoss[slot] = true
+		}
+		if framework.NodeCannotReceiveSlots(plan.loss.id, views) || !time.Now().Before(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
 		}
 	}
+}
+
+// survivorViews reads CLUSTER NODES from every Redis pod except one, and returns the views of the ones that
+// answered.
+func (fx *replicatedFixture) survivorViews(except string) [][]e2e.ClusterNode {
+	var views [][]e2e.ClusterNode
+	for _, pod := range fx.otherRedisPods(except) {
+		execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		out, _, err := e2e.ExecInPodContext(execCtx, fx.ns(), pod, "", e2e.RedisCliClusterNodes)
+		cancel()
+		if err == nil {
+			views = append(views, e2e.ParseClusterNodes(out))
+		}
+	}
+	return views
 }
 
 // expectSurvivors requires, in a lossy cluster, that the only control keys gone are those of the
@@ -533,13 +575,11 @@ type faultPlan struct {
 	loss *lossInfo
 }
 
-// lossInfo identifies the victim of a fault in a lossy cluster: its node ID, the slots it owned when
-// the fault was planned, and a pod that is not a victim, whose view of the cluster tells what the
-// victim owned right after the fault.
+// lossInfo identifies the victim of a fault in a lossy cluster: its node ID and the slots it owned when the fault
+// was planned. What it owned by the time it was lost is read from the survivors (see noteLoss).
 type lossInfo struct {
 	id    string
 	slots []string
-	peer  string
 }
 
 // linkedReplica returns a replica of the shard that is linked to its primary, preferring it over one
@@ -656,12 +696,6 @@ func (fx *replicatedFixture) planFaultNoReplicas(rng *rand.Rand) faultPlan {
 	plan := fx.drawFaultNoReplicas(rng, victim)
 	if fx.lossy {
 		plan.loss = &lossInfo{id: victim.Myself.ID, slots: victim.Myself.OwnedSlots()}
-		for _, o := range owners {
-			if o.Pod != victim.Pod {
-				plan.loss.peer = o.Pod
-				break
-			}
-		}
 	}
 	return plan
 }

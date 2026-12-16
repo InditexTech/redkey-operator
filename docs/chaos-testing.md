@@ -474,8 +474,10 @@ product is expected to do here is different, and the spec follows it:
   and a rebalance moves others), so that check is not made.
 - **The keys of the shards that were not hit must survive.** The 300 control keys may disappear only
   from the slots of a primary that was lost in the window: those it owned when the fault was planned
-  and those that the rest of the cluster said it owned right after the fault was injected, which covers
-  a slot handed to it in between. A key gone from any other slot fails the spec (`keys of a shard that
+  and those that any of the surviving nodes says it owns until it is flagged failing or is gone. They
+  are read from every survivor and not from one, because a rebalance or a scale may hand it slots as it
+  is lost: the node that handed them over knows at once and the others learn it by gossip. A key gone
+  from any other slot fails the spec (`keys of a shard that
   was not hit were lost`), and a scale or an upgrade that no fault hits may lose none. The spec logs
   which were lost (`LOST after <window>: N of 300 control keys, all in the slots of a lost primary`) and
   writes them again so that every window starts with all of them; otherwise, after a few faults, no key

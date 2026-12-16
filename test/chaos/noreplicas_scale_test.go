@@ -38,7 +38,7 @@ var _ = Describe("Chaos without replicas: scale-up 3 to 4 primaries (ephemeral)"
 			Expect(ok).To(BeTrue(), "%s is not part of the topology", pod)
 			plan := faultPlan{
 				desc: "pod 0", victims: []string{pod}, limits: framework.LimitsNoReplicaLostPrimary,
-				loss: &lossInfo{id: victim.Myself.ID, slots: victim.Myself.OwnedSlots(), peer: clusterName + "-1"},
+				loss: &lossInfo{id: victim.Myself.ID, slots: victim.Myself.OwnedSlots()},
 			}
 
 			fx.beginWindow()
