@@ -43,13 +43,15 @@ func WindowKind(what string) string {
 }
 
 // WindowUsage is how much of each limit a window used, as a fraction of the limit (1 is all of it), and the number
-// of faults injected in it when the log says so.
+// of faults injected in it when the log says so (FaultsKnown): only the soaks print it, and in a spec on its own a
+// window with no number is not a window with no faults.
 type WindowUsage struct {
-	Kind   string
-	Faults int
-	Gap    float64
-	Failed float64
-	Streak float64
+	Kind        string
+	Faults      int
+	FaultsKnown bool
+	Gap         float64
+	Failed      float64
+	Streak      float64
 }
 
 // Worst is the largest of the three usages.
@@ -77,16 +79,30 @@ func (s *LogSummary) ReadChaosLog(r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
 	faultsOf := map[string]int{}
+	// recovered is the window of the RECOVERY line that nothing has used yet. A spec asks for its limits with
+	// another description than the one it waits for the recovery with ("replicas added with the primary of ordinal
+	// 0 deleted" and "the primary of ordinal 0 deleted while replicas are added"), but the limits of a window are
+	// always checked right after its recovery, so the two are the same window and take the name of the recovery.
+	// It is dropped by anything that starts a window, so a LIMITS line is never paired with a window before it.
+	recovered := ""
 	for sc.Scan() {
 		line := strings.TrimSpace(jobStamp.ReplaceAllString(ansiCode.ReplaceAllString(sc.Text(), ""), ""))
 		switch {
+		case strings.HasPrefix(line, "STEP:"):
+			recovered = ""
 		case strings.HasPrefix(line, "SOAK "):
 			if m := soakFaults.FindStringSubmatch(line); m != nil {
 				faultsOf[m[1]], _ = strconv.Atoi(m[2])
+			} else {
+				recovered = ""
 			}
 		case strings.HasPrefix(line, "LIMITS "):
 			if w, ok := parseLimitsLine(line); ok {
-				w.Faults = faultsOf[w.Kind]
+				w.Faults, w.FaultsKnown = faultsOf[w.Kind], hasKey(faultsOf, w.Kind)
+				if recovered != "" {
+					w.Kind = recovered
+				}
+				recovered = ""
 				w.Kind = WindowKind(w.Kind)
 				s.Windows = append(s.Windows, w)
 			}
@@ -96,6 +112,7 @@ func (s *LogSummary) ReadChaosLog(r io.Reader) error {
 				sample.Back, sample.HasBack = parseOptionalDuration(m[2])
 				sample.Waited, _ = parseOptionalDuration(m[3])
 				s.Recoveries = append(s.Recoveries, sample)
+				recovered = m[1]
 			}
 		case strings.HasPrefix(line, "REDUNDANCY "):
 			if m := redundancy.FindStringSubmatch(line); m != nil && len(s.Recoveries) > 0 {
@@ -107,6 +124,11 @@ func (s *LogSummary) ReadChaosLog(r io.Reader) error {
 		}
 	}
 	return sc.Err()
+}
+
+func hasKey(m map[string]int, key string) bool {
+	_, ok := m[key]
+	return ok
 }
 
 // parseLimitsLine reads "LIMITS <what>: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6" and its variant with the
@@ -158,6 +180,7 @@ type kindUsage struct {
 	n, hot, over        int
 	gap, failed, streak float64
 	maxFaults           int
+	faultsKnown         bool
 }
 
 // UsageTable returns, for every kind of window, how many there were, the worst usage of each limit, and how many
@@ -178,7 +201,9 @@ func (s *LogSummary) UsageTable(hot float64) string {
 		if w.Worst() > 1 {
 			k.over++
 		}
-		k.maxFaults = max(k.maxFaults, w.Faults)
+		if w.FaultsKnown {
+			k.maxFaults, k.faultsKnown = max(k.maxFaults, w.Faults), true
+		}
 	}
 	kinds := make([]*kindUsage, 0, len(byKind))
 	for _, k := range byKind {
@@ -197,8 +222,9 @@ func (s *LogSummary) UsageTable(hot float64) string {
 	fmt.Fprintf(&b, "| Window | n | gap | failed | streak | > %.0f %% | > 100 %% | most faults |\n", 100*hot)
 	b.WriteString("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, k := range kinds {
-		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %d | %d | %d |\n",
-			k.kind, k.n, percent(k.gap), percent(k.failed), percent(k.streak), k.hot, k.over, k.maxFaults)
+		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %d | %d | %s |\n",
+			k.kind, k.n, percent(k.gap), percent(k.failed), percent(k.streak), k.hot, k.over,
+			faultsCell(k.maxFaults, k.faultsKnown))
 	}
 	return b.String()
 }
@@ -218,8 +244,8 @@ func (s *LogSummary) OverTable() string {
 	var b strings.Builder
 	b.WriteString("| Window | faults | gap | failed | streak |\n| --- | ---: | ---: | ---: | ---: |\n")
 	for _, w := range over {
-		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s |\n",
-			w.Kind, w.Faults, percent(w.Gap), percent(w.Failed), percent(w.Streak))
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+			w.Kind, faultsCell(w.Faults, w.FaultsKnown), percent(w.Gap), percent(w.Failed), percent(w.Streak))
 	}
 	return b.String()
 }
@@ -229,6 +255,14 @@ func percent(f float64) string {
 		return "inf"
 	}
 	return fmt.Sprintf("%.0f %%", 100*f)
+}
+
+// faultsCell is the number of faults of a window, or "-" when the log does not say (see WindowUsage).
+func faultsCell(faults int, known bool) string {
+	if !known {
+		return "-"
+	}
+	return strconv.Itoa(faults)
 }
 
 // RecoveryTable returns, for every kind of window, the median, the 95th percentile and the maximum of the time

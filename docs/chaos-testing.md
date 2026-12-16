@@ -386,12 +386,20 @@ It prints three tables:
 - **Client limits, per kind of window.** How many windows there were, the worst usage of each limit (gap,
   failed writes, failed in a row, as a percentage of the limit), how many used more than `-hot` (70 % by
   default, the convention of the calibration) and how many more than all of it, and the most faults that one
-  of them had. The windows with the worst usage come first. Pod names and numbers of primaries are
-  normalized, so the windows of the same kind are grouped.
-- **Windows over a limit.** Each one with the faults injected in it, which is what the limits of an
-  operation grow with.
+  of them had. The faults are only known for the windows of a soak, which prints them (`SOAK <window>: N
+  faults during it`); for the others the column is a dash, which is not the same as no faults. The windows
+  with the worst usage come first. Pod names and numbers of primaries are normalized, so the windows of
+  the same kind are grouped.
+- **Windows over a limit.** Each one with the faults injected in it (or a dash), which is what the limits
+  of an operation grow with.
 - **Recovery.** The median, the 95th percentile and the maximum of the time until the cluster was back,
   of what the spec waited and of the exposure of a shard without a linked replica, per kind of window.
+
+A spec asks for the limits of a window with another description than the one it waits for the recovery
+with (for example "replicas added with the primary of ordinal 0 deleted" and "the primary of ordinal 0
+deleted while replicas are added"). The limits of a window are always checked right after its recovery,
+so `chaoslog` gives them the name of the recovery that precedes them, and the two tables name a window
+the same way. Limits with no recovery before them (the whole soak) keep their own name.
 
 The log may have the timestamps that GitHub puts before each line and the colors of Ginkgo.
 
