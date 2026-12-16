@@ -13,6 +13,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+
+	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
 )
 
 func TestPartitionScript(t *testing.T) {
@@ -100,6 +102,35 @@ func TestWaitRedisRestarted(t *testing.T) {
 			t.Fatal("the restart count did not change: it must time out")
 		}
 	})
+}
+
+func TestPartitionShown(t *testing.T) {
+	const victim, peerA, peerB = "victim-id", "peer-a", "peer-b"
+	view := func(entries ...e2e.ClusterNode) []e2e.ClusterNode { return entries }
+	node := func(id, flags string) e2e.ClusterNode { return e2e.ClusterNode{ID: id, Flags: flags} }
+
+	healthyA := view(node(peerA, "myself,master"), node(peerB, "master"), node(victim, "slave"))
+	healthyB := view(node(peerB, "myself,master"), node(peerA, "master"), node(victim, "slave"))
+	healthyVictim := view(node(victim, "myself,slave"), node(peerA, "master"), node(peerB, "master"))
+
+	if PartitionShown(victim, [][]e2e.ClusterNode{healthyA, healthyB}, healthyVictim) != "" {
+		t.Fatal("a cluster that sees itself fine shows no partition")
+	}
+
+	suspected := view(node(peerA, "myself,master"), node(peerB, "master"), node(victim, "slave,fail?"))
+	byPeer := PartitionShown(victim, [][]e2e.ClusterNode{suspected, healthyB}, healthyVictim)
+	if byPeer != PartitionFlaggedByPeer {
+		t.Errorf("a peer that lists the node as failing shows the partition, got %q", byPeer)
+	}
+	cutOff := view(node(victim, "myself,slave"), node(peerA, "master,fail?"), node(peerB, "master"))
+	if got := PartitionShown(victim, [][]e2e.ClusterNode{healthyA, healthyB}, cutOff); got != PartitionFlaggedByVictim {
+		t.Errorf("the node listing a peer as failing shows the partition, from its own side, got %q", got)
+	}
+	// An entry that is not a peer, for instance a ghost of a node that is gone, proves nothing.
+	ghost := view(node(victim, "myself,slave"), node(peerA, "master"), node("ghost-id", "master,fail"))
+	if got := PartitionShown(victim, [][]e2e.ClusterNode{healthyA, healthyB}, ghost); got != "" {
+		t.Errorf("a failing entry that is not a peer is not the partition, got %q", got)
+	}
 }
 
 func TestFailureLogged(t *testing.T) {
