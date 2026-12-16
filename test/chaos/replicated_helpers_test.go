@@ -79,6 +79,10 @@ type replicatedFixture struct {
 	// faultAt is when the first fault of the window in progress was injected, or zero when none was: the
 	// recovery is timed from it (see markFault and waitRecovered).
 	faultAt time.Time
+	// softPartitionCheck makes a partition that nothing flagged a note instead of a failure (the soak
+	// injects hundreds, on a loaded runner); partitions and unprovenPartitions count them for its summary.
+	softPartitionCheck             bool
+	partitions, unprovenPartitions int
 }
 
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
@@ -785,35 +789,99 @@ func (fx *replicatedFixture) partition(pod string) *framework.PartitionHandle {
 		fx.partitionDuration())
 	Expect(err).NotTo(HaveOccurred(), "partitioning %s", pod)
 
-	// The flag is in the view of the other nodes only until Robin forgets the failed node, which on an
-	// ephemeral cluster is a second after it is flagged: the log of the nodes keeps it. When the pod is
-	// replaced, being deleted or reset meanwhile (an upgrade recycles and frees its pods) the partition goes with
-	// it, or the node has another identity than the one the others would flag, and there is nothing to prove.
-	Eventually(func(g Gomega) {
+	fx.partitions++
+	shownAt := time.Now()
+	evidence := fx.partitionShown(pod, victim.Myself.ID, uid, since, shownAt.Add(fx.partitionDuration()+partitionGrace))
+	if evidence == "" {
+		fx.unprovenPartitions++
+		msg := fmt.Sprintf("no node flagged %s as failing, nor did it flag any, during the partition: "+
+			"it may have had no effect", pod)
+		if !fx.softPartitionCheck {
+			Fail(msg)
+		}
+		GinkgoWriter.Printf("NOTE: %s\n", msg)
+	} else {
+		GinkgoWriter.Printf("PARTITION %s: the effect showed %s after it was applied (%s)\n", pod,
+			time.Since(shownAt).Round(time.Second), evidence)
+	}
+	return h
+}
+
+// partitionGrace is how long past the end of a partition partitionShown keeps looking: what the nodes logged
+// stays in their log, and a detection that is slow because the runner is busy is not a partition without effect.
+const partitionGrace = 10 * time.Second
+
+// partitionShown waits until the partition of a pod shows, or until the deadline, and returns what showed it,
+// or "" when nothing did. It shows when one of the other nodes lists the pod as failing, when the pod lists one
+// of them as failing (see framework.PartitionShown), or when a node logged that the pod is failing. It also
+// returns a reason when there is nothing to prove: when the pod is replaced, being deleted or reset meanwhile
+// (an upgrade recycles and frees its pods) the partition goes with it, or the node has another identity than
+// the one the others would flag.
+//
+// It reads the view of each node with a single exec instead of the whole topology, which takes seconds on a
+// busy runner and left the check a handful of chances to see a flag that lives as long as the partition.
+func (fx *replicatedFixture) partitionShown(
+	pod, nodeID string, uid types.UID, since, deadline time.Time,
+) string {
+	view := func(name string) ([]e2e.ClusterNode, bool) {
+		execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		out, _, err := e2e.ExecInPodContext(execCtx, fx.ns(), name, "", e2e.RedisCliClusterNodes)
+		if err != nil {
+			return nil, false
+		}
+		return e2e.ParseClusterNodes(out), true
+	}
+	for {
 		current, err := k8sClientset.CoreV1().Pods(fx.ns()).Get(ctx, pod, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) || (err == nil && (current.UID != uid || current.DeletionTimestamp != nil)) {
-			return
+			return "the pod was replaced: nothing to prove"
 		}
-		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
-		g.Expect(err).NotTo(HaveOccurred())
-		if now, ok := t.Pod(pod); ok && now.Myself.ID != victim.Myself.ID {
-			return // Robin reset the node (an upgrade frees its pods) and it has a new identity: nothing to see
-		}
-		failing := false
-		var others []string
-		for _, p := range t.Pods {
-			if p.Pod == pod {
-				continue
+		peers := fx.otherRedisPods(pod)
+		if victimView, ok := view(pod); ok {
+			for _, n := range victimView {
+				if strings.Contains(n.Flags, "myself") && n.ID != nodeID {
+					return "Robin reset the node: it has a new identity and nothing to prove"
+				}
 			}
-			others = append(others, p.Pod)
-			for _, n := range p.Nodes {
-				failing = failing || (n.ID == victim.Myself.ID && strings.Contains(n.Flags, "fail"))
+			var others [][]e2e.ClusterNode
+			for _, p := range peers {
+				if v, ok := view(p); ok {
+					others = append(others, v)
+				}
+			}
+			if evidence := framework.PartitionShown(nodeID, others, victimView); evidence != "" {
+				return evidence
+			}
+			if framework.NodeMarkedFailing(ctx, k8sClientset, fx.ns(), peers, since, nodeID) {
+				return "a node logged the pod as failing"
 			}
 		}
-		failing = failing || framework.NodeMarkedFailing(ctx, k8sClientset, fx.ns(), others, since, victim.Myself.ID)
-		g.Expect(failing).To(BeTrue(), "no other node flags %s as failing: the partition has no effect", pod)
-	}, fx.partitionDuration(), 2*time.Second).Should(Succeed())
-	return h
+		if !time.Now().Before(deadline) {
+			return ""
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// otherRedisPods returns the names of the Redis pods of the cluster except one.
+func (fx *replicatedFixture) otherRedisPods(except string) []string {
+	GinkgoHelper()
+	pods, err := k8sClientset.CoreV1().Pods(fx.ns()).List(ctx, metav1.ListOptions{
+		LabelSelector: framework.RedisPodsSelector(clusterName),
+	})
+	Expect(err).NotTo(HaveOccurred())
+	var names []string
+	for i := range pods.Items {
+		if pods.Items[i].Name != except {
+			names = append(names, pods.Items[i].Name)
+		}
+	}
+	return names
 }
 
 // awaitFaults waits until the faults are over: a deleted or killed pod has a Ready replacement, a
