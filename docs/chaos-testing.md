@@ -307,6 +307,15 @@ how much of each limit that window used.
 or to `off` to skip the check. The default is `enforce`. To calibrate the limits of a new kind of
 window, run it in `warn` mode a few times and read the `LIMITS` lines.
 
+**What a breach leaves.** A job that passes leaves no logs, and the pods that were lost took theirs with
+them, so when a window exceeds its limits (in `warn` and in `enforce`) the spec prints, before the
+`LIMITS WARNING` or the failure, a `WINDOW DIAGNOSTICS` block with what is still there: the pods of the
+cluster and whether each was replaced in the window or restarted, the log of Robin since the window began
+(the last 120 lines), and, for each Redis pod, the lines of its log about the state of the cluster (state
+changes, failures, failovers, address changes and warnings). The nodes that survived log when the cluster
+state went to `fail` and back to `ok`, which says for how long the cluster refused writes, and Robin says
+what it was doing meanwhile. A whole soak, which lasts an hour, does not print one: its windows do.
+
 #### Control plane health
 
 The cluster converging does not prove that Robin and the operator behaved: Robin recovers a panic in a
