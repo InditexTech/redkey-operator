@@ -367,6 +367,34 @@ REDUNDANCY primary redis-cluster-0: 52.3s from the first fault until every repli
 Nothing is bounded yet: the lines are there to calibrate the limits, as the client limits were (#140), with
 runs in `warn` mode. They appear in the log of every job, whether it passes or fails.
 
+#### Calibrating from the logs
+
+The `LIMITS`, `RECOVERY` and `REDUNDANCY` lines of several runs are what the limits and the bounds are
+calibrated with. `chaoslog` reads the logs of the jobs and does the count:
+
+```shell
+# The log of a job, while its run is still going (gh run view --log only works when the run is over)
+gh api --allow-escape-sequences repos/InditexTech/redkey-operator/actions/jobs/<job id>/logs > soak.log
+
+# What each kind of window used of each limit, the windows over a limit, and how long the recoveries took
+go run ./test/chaos/hack/chaoslog soak1.log soak2.log full-replicas.log
+go run ./test/chaos/hack/chaoslog -hot 0.5 -recovery=false soak1.log   # windows above 50 % of a limit; no recoveries
+```
+
+It prints three tables:
+
+- **Client limits, per kind of window.** How many windows there were, the worst usage of each limit (gap,
+  failed writes, failed in a row, as a percentage of the limit), how many used more than `-hot` (70 % by
+  default, the convention of the calibration) and how many more than all of it, and the most faults that one
+  of them had. The windows with the worst usage come first. Pod names and numbers of primaries are
+  normalized, so the windows of the same kind are grouped.
+- **Windows over a limit.** Each one with the faults injected in it, which is what the limits of an
+  operation grow with.
+- **Recovery.** The median, the 95th percentile and the maximum of the time until the cluster was back,
+  of what the spec waited and of the exposure of a shard without a linked replica, per kind of window.
+
+The log may have the timestamps that GitHub puts before each line and the colors of Ginkgo.
+
 #### Soak (`Label: chaos, replicated, soak`)
 
 The scenarios above each inject a fault once. The soak keeps one cluster under k6 load and the client
