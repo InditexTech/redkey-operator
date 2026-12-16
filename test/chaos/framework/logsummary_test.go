@@ -11,23 +11,32 @@ import (
 	"time"
 )
 
-// sampleChaosLog has lines as the jobs of the workflow print them: with the timestamp of GitHub, indented, and with
-// the colors of Ginkgo in one of them.
+// sampleChaosLog has lines as the jobs of the workflow print them, in the order of the specs (the recovery of a
+// window, then its limits): with the timestamp of GitHub, indented, and with the colors of Ginkgo in one of them.
 func sampleChaosLog() string {
 	lines := []string{
 		"STEP: a scale-down to 3 primaries under faults @ 12/16/26 09:01:09.536",
+		"RECOVERY a scale-down to 3 primaries: back 2m27.7s after the first fault, waited 500ms (Ready 0s)",
 		"SOAK a scale-down to 3 primaries: 2 faults during it, done in 1m1s",
 		"PROBE a scale-down to 3 primaries: window 1m1s, 616 writes acknowledged, 312 failed",
 		"LIMITS a scale-down to 3 primaries: gap 19.8s of 25s, failed 33.62 % of 50.00 %, streak 286 of 6",
-		"RECOVERY a scale-down to 3 primaries: back 2m27.7s after the first fault, waited 500ms (Ready 0s)",
+		"LIMITS WARNING: the client probe saw too much during a scale-down to 3 primaries (2 faults): ...",
+		"SOAK round 5 done in 1m22s: 33 faults so far",
+		"STEP: a scale-down to 4 primaries under faults @ 12/16/26 09:05:12.000",
+		"RECOVERY a scale-down to 4 primaries: waited 2s (Ready 0s)",
 		"SOAK a scale-down to 4 primaries: 0 faults during it, done in 20s",
 		"LIMITS a scale-down to 4 primaries: gap 200ms of 25s, failed 1.59 % of 50.00 %, streak 2 of 6",
-		"LIMITS a primary redis-cluster-0: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6",
+		"STEP: deleting redis-cluster-0 (a primary)",
 		"RECOVERY a primary redis-cluster-0: back 55.9s after the first fault, waited 41.9s (Ready 38s)",
 		"REDUNDANCY a primary redis-cluster-0: 52.3s from the first fault until every replica was linked again",
+		"LIMITS a primary redis-cluster-0: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6",
+		"STEP: adding replicas",
+		"RECOVERY the primary of ordinal 0 deleted while replicas are added: waited 18s (Ready 1s)",
+		"LIMITS replicas added with the primary of ordinal 0 deleted: gap 1s of 3s, failed 1 of 4, streak 1 of 2",
+		"STEP: deleting redis-cluster-2 (a primary)",
 		"LIMITS a primary redis-cluster-2: gap 3m26.2s of 25s, failed 14 of 10, streak 1 of 6",
 		"RECOVERY a primary redis-cluster-2: waited 3.5s (Ready 2s)",
-		"LIMITS WARNING: the client probe saw too much during a scale-down to 3 primaries (2 faults): ...",
+		"SOAK round 6 done in 2m: 40 faults so far",
 	}
 	var b strings.Builder
 	for _, l := range lines {
@@ -49,38 +58,54 @@ func readSample(t *testing.T) *LogSummary {
 func TestReadChaosLogParsesTheLimitsOfEveryWindow(t *testing.T) {
 	s := readSample(t)
 
-	if len(s.Windows) != 5 {
-		t.Fatalf("got %d windows, want the 5 LIMITS lines (the WARNING line is not one): %+v", len(s.Windows), s.Windows)
+	if len(s.Windows) != 6 {
+		t.Fatalf("got %d windows, want the 6 LIMITS lines (the WARNING line is not one): %+v", len(s.Windows), s.Windows)
 	}
 	first := s.Windows[0]
-	if first.Kind != "a scale-down to N primaries" || first.Faults != 2 {
+	if first.Kind != "a scale-down to N primaries" || first.Faults != 2 || !first.FaultsKnown {
 		t.Errorf("the kind is normalized and the faults come from the SOAK line before it, got %+v", first)
 	}
 	if math.Abs(first.Gap-19.8/25) > 1e-9 || math.Abs(first.Failed-33.62/50) > 1e-9 || first.Streak != 286.0/6 {
 		t.Errorf("usage of the limits wrong: %+v", first)
 	}
-	if s.Windows[1].Faults != 0 {
-		t.Errorf("a window with no faults has none, got %+v", s.Windows[1])
+	if second := s.Windows[1]; second.Faults != 0 || !second.FaultsKnown {
+		t.Errorf("a window that the log says had no faults has none, got %+v", second)
 	}
 	counted := s.Windows[2]
-	if counted.Kind != "a primary <pod>" || math.Abs(counted.Failed-0.3) > 1e-9 {
-		t.Errorf("the failed writes of a counted limit are failed/limit, got %+v", counted)
+	if counted.Kind != "a primary <pod>" || math.Abs(counted.Failed-0.3) > 1e-9 || counted.FaultsKnown {
+		t.Errorf("the failed writes of a counted limit are failed/limit, and a spec's faults are not known, got %+v", counted)
 	}
-	if soak := s.Windows[4]; soak.Kind != "the whole soak" || soak.Streak != 1 {
+	if got := s.Windows[4].Gap; math.Abs(got-206.2/25) > 1e-9 {
+		t.Errorf("a gap in minutes and seconds is read, got %v", got)
+	}
+	if soak := s.Windows[5]; soak.Kind != "the whole soak" || soak.Streak != 1 {
 		t.Errorf("ANSI colors and an at-the-limit usage must be read, got %+v", soak)
 	}
-	if got := s.Windows[3].Gap; math.Abs(got-206.2/25) > 1e-9 {
-		t.Errorf("a gap in minutes and seconds is read, got %v", got)
+}
+
+// A spec asks for its limits with another description than the one it waits for the recovery with, and the two
+// tables could not be put side by side: the limits of a window take the name of the recovery that precedes them.
+func TestReadChaosLogNamesAWindowAfterItsRecovery(t *testing.T) {
+	s := readSample(t)
+
+	if got := s.Windows[3].Kind; got != "the primary of ordinal 0 deleted while replicas are added" {
+		t.Errorf("the window of the replicas must carry the name of its recovery, got %q", got)
+	}
+	if got := s.Windows[4].Kind; got != "a primary <pod>" {
+		t.Errorf("limits with no recovery of their own before them keep their name, got %q", got)
+	}
+	if got := s.Windows[5].Kind; got != "the whole soak" {
+		t.Errorf("the whole soak is never paired with the recovery of the last window, got %q", got)
 	}
 }
 
 func TestReadChaosLogParsesTheRecoveries(t *testing.T) {
 	s := readSample(t)
 
-	if len(s.Recoveries) != 3 {
-		t.Fatalf("got %d recoveries, want 3: %+v", len(s.Recoveries), s.Recoveries)
+	if len(s.Recoveries) != 5 {
+		t.Fatalf("got %d recoveries, want 5: %+v", len(s.Recoveries), s.Recoveries)
 	}
-	primary := s.Recoveries[1]
+	primary := s.Recoveries[2]
 	if primary.Kind != "a primary <pod>" || !primary.HasBack || primary.Back != 55900*time.Millisecond ||
 		primary.Waited != 41900*time.Millisecond {
 		t.Errorf("got %+v", primary)
@@ -88,8 +113,8 @@ func TestReadChaosLogParsesTheRecoveries(t *testing.T) {
 	if !primary.HasExposure || primary.Redundancy != 52300*time.Millisecond {
 		t.Errorf("the REDUNDANCY line is attached to the RECOVERY before it, got %+v", primary)
 	}
-	if s.Recoveries[2].HasBack || s.Recoveries[2].HasExposure {
-		t.Errorf("a window with no fault has no time since it and one with no replicas no exposure, got %+v", s.Recoveries[2])
+	if last := s.Recoveries[4]; last.HasBack || last.HasExposure {
+		t.Errorf("a window with no fault has no time since it and one with no replicas no exposure, got %+v", last)
 	}
 }
 
@@ -100,8 +125,8 @@ func TestUsageTableCountsTheWindowsOverTheirLimits(t *testing.T) {
 	if !strings.Contains(table, "| a scale-down to N primaries | 2 | 79 % | 67 % | 4767 % | 1 | 1 | 2 |") {
 		t.Errorf("the scale-down row is wrong:\n%s", table)
 	}
-	if !strings.Contains(table, "| the whole soak | 1 | 69 % | 37 % | 100 % | 1 | 0 | 0 |") {
-		t.Errorf("a window at 100 %% of a limit is over 70 %% and not over its limit:\n%s", table)
+	if !strings.Contains(table, "| the whole soak | 1 | 69 % | 37 % | 100 % | 1 | 0 | - |") {
+		t.Errorf("a window at 100 %% of a limit is over 70 %% and not over its limit, and has no known faults:\n%s", table)
 	}
 	if first := strings.Split(table, "\n")[2]; !strings.HasPrefix(first, "| a scale-down") {
 		t.Errorf("the kind with the worst window comes first, got %q", first)
@@ -112,8 +137,8 @@ func TestOverTableListsOnlyTheWindowsOverTheirLimits(t *testing.T) {
 	table := readSample(t).OverTable()
 
 	if !strings.Contains(table, "| a scale-down to N primaries | 2 |") ||
-		!strings.Contains(table, "| a primary <pod> | 0 |") {
-		t.Errorf("the two windows over a limit must be listed:\n%s", table)
+		!strings.Contains(table, "| a primary <pod> | - |") {
+		t.Errorf("the two windows over a limit must be listed, with their faults or a dash:\n%s", table)
 	}
 	if strings.Contains(table, "the whole soak") {
 		t.Errorf("a window at its limit is not over it:\n%s", table)
