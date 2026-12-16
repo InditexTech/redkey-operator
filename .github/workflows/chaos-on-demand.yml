@@ -350,6 +350,17 @@ jobs:
               grep -a 'DRAIN second eviction' "${log}"
               echo '```'
             fi
+            # What each kind of window used of each client limit and how long the recoveries took, which is
+            # what calibrates the limits (docs/chaos-testing.md, "Calibrating from the logs"). It is a help,
+            # so it never fails the step.
+            if grep -aqE '^\s*(LIMITS|RECOVERY) ' "${log}"; then
+              echo
+              echo '<details><summary>Client limits and recoveries per kind of window</summary>'
+              echo
+              go run ./test/chaos/hack/chaoslog "${log}" | sed 's/^## /### /' || true
+              echo
+              echo '</details>'
+            fi
           fi
         } >> "$GITHUB_STEP_SUMMARY"
 
