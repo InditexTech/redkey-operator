@@ -74,6 +74,11 @@ type replicatedFixture struct {
 	probe  *e2e.WriterPod
 	// nodeTimeout is the cluster-node-timeout of the cluster, which the client limits are relative to.
 	nodeTimeout time.Duration
+	// recoveryUnit is what the bounds of a recovery are counted in: the node timeout plus the time a pod took to
+	// be Ready when the cluster was created (see framework.RecoveryUnit). recovered is what the last recovery
+	// took, until checkProbe compares it with the bounds.
+	recoveryUnit time.Duration
+	recovered    *framework.RecoveryMeasure
 	// logOnly makes checkProbe log what the client probe saw without comparing it with the client limits,
 	// which were calibrated with the regular dataset (see the bigdata variant).
 	logOnly bool
@@ -129,6 +134,9 @@ func newReplicatedFixtureWithBallast(prefix string, opts framework.ClusterOption
 	Expect(framework.SeedBallast(ctx, fx.ns(), pod, keys, size)).To(Succeed())
 	fx.ranges = fx.topology().SlotRanges()
 	fx.nodeTimeout = framework.NodeTimeout(ctx, fx.ns(), pod)
+	podReady := framework.PodReadyTime(ctx, k8sClient, fx.ns(), clusterName)
+	fx.recoveryUnit = framework.RecoveryUnit(fx.nodeTimeout, podReady)
+	GinkgoWriter.Printf("BOUNDS UNIT: node timeout %s + pod Ready %s = %s\n", fx.nodeTimeout, podReady, fx.recoveryUnit)
 	fx.expectControlData()
 	return fx
 }
@@ -237,7 +245,9 @@ func (fx *replicatedFixture) logRecovery(what string, began, rolesAt time.Time, 
 			redundancy = rolesAt.Sub(fx.faultAt)
 		}
 	}
-	GinkgoWriter.Println(framework.RecoveryLine(what, sinceFault, time.Since(began), redundancy, rec))
+	waited := time.Since(began)
+	GinkgoWriter.Println(framework.RecoveryLine(what, sinceFault, waited, redundancy, rec))
+	fx.recovered = &framework.RecoveryMeasure{Back: sinceFault, Waited: waited, Exposure: redundancy}
 	fx.faultAt = time.Time{}
 }
 
@@ -370,8 +380,48 @@ const maxDiagnosedWindow = 30 * time.Minute
 // checkProbe logs what the client probe saw in [from, to], a window with the given number of faults:
 // how many writes were acknowledged and how many failed, the longest time without an acknowledged
 // write and the longest run of failures. It then compares it with the limits and fails the spec when
-// the client saw more (see CHAOS_CLIENT_LIMITS and CHAOS_CLIENT_LIMITS_FACTOR).
+// the client saw more (see CHAOS_CLIENT_LIMITS and CHAOS_CLIENT_LIMITS_FACTOR), and does the same with
+// the time that the recovery of the window took (see checkRecovery).
 func (fx *replicatedFixture) checkProbe(what string, from, to time.Time, limits framework.ClientLimits, faults int) {
+	GinkgoHelper()
+	fx.checkClient(what, from, to, limits, faults)
+	fx.checkRecovery(what, limits, faults)
+}
+
+// checkRecovery compares how long the recovery that waitRecovered timed last took with the bounds of the limits
+// of the window, in recovery units (see framework.RecoveryUnit), and fails the spec when it took more. It is the
+// measure that a window with a probe that retries would not show: a recovery of minutes can fail few writes (#160).
+// It takes the mode and the factor of the client limits, and a window that was not timed, or whose limits have
+// no bounds, is left alone.
+func (fx *replicatedFixture) checkRecovery(what string, limits framework.ClientLimits, faults int) {
+	GinkgoHelper()
+	measure := fx.recovered
+	fx.recovered = nil
+	mode := framework.GetClientLimitsMode()
+	if measure == nil || mode == framework.LimitsOff || fx.logOnly || fx.recoveryUnit == 0 {
+		return
+	}
+	allowance := limits.Recovery.Allow(fx.recoveryUnit, framework.GetClientLimitsFactor(), faults)
+	usage := allowance.Usage(*measure)
+	if usage == "" {
+		return
+	}
+	GinkgoWriter.Printf("BOUNDS %s: %s\n", what, usage)
+	violations := allowance.Violations(*measure)
+	if len(violations) == 0 {
+		return
+	}
+	msg := fmt.Sprintf("the recovery from %s took too long, in units of %s: %s", what, fx.recoveryUnit,
+		strings.Join(violations, "; "))
+	if mode == framework.LimitsWarn {
+		GinkgoWriter.Printf("LIMITS WARNING: %s\n", msg)
+		return
+	}
+	Fail(msg)
+}
+
+// checkClient is the part of checkProbe that reads the client probe.
+func (fx *replicatedFixture) checkClient(what string, from, to time.Time, limits framework.ClientLimits, faults int) {
 	GinkgoHelper()
 	if fx.probe == nil {
 		return

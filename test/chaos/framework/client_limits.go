@@ -46,6 +46,9 @@ type ClientLimits struct {
 	// FailedRatio, when it is not zero, bounds the fraction of the writes that failed instead of their
 	// number: it is meant for runs that last long and mix many faults.
 	FailedRatio float64
+	// Recovery bounds how long the window takes to recover, which the client limits do not say: a recovery
+	// that takes minutes can fail few writes (#160).
+	Recovery RecoveryBounds
 }
 
 // The failed writes in a row of a cluster without replicas. While a primary is lost the cluster refuses writes
@@ -69,37 +72,64 @@ var (
 	// LimitsReplicaFault is for a window in which no primary is lost: a replica, Robin or the
 	// operator is deleted, or an operation runs that moves no primary out of service. Clients should
 	// hardly notice it.
-	LimitsReplicaFault = ClientLimits{Gap: 0.5, FailedBase: 4, FailedPerFault: 2, Streak: 2}
+	LimitsReplicaFault = ClientLimits{
+		Gap: 0.5, FailedBase: 4, FailedPerFault: 2, Streak: 2,
+		Recovery: RecoveryBounds{Back: 8, Waited: 6.5, Exposure: 8, PerFault: true},
+	}
 	// LimitsAbruptReplicaFault is for a window in which an abrupt fault hits a replica: the OOM kill
 	// of a container is heavy for the node (it fills the memory of the pod first), and the probe may
 	// be waiting on the node it hit, so the gap is longer than for a replica that is deleted.
-	LimitsAbruptReplicaFault = ClientLimits{Gap: 1, FailedBase: 2, FailedPerFault: 2, Streak: 2}
+	LimitsAbruptReplicaFault = ClientLimits{
+		Gap: 1, FailedBase: 2, FailedPerFault: 2, Streak: 2,
+		Recovery: RecoveryBounds{Back: 8, Waited: 6.5, Exposure: 8, PerFault: true},
+	}
 	// LimitsPrimaryFault is for a window in which a primary is lost: its slots are unavailable until
 	// the cluster fails them over to a replica.
-	LimitsPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 22, Streak: 6}
+	LimitsPrimaryFault = ClientLimits{
+		Gap: 3, FailedBase: 2, FailedPerFault: 22, Streak: 6,
+		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
+	}
 	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
 	// before the replica is back: the election starts with fewer candidates and takes longer.
-	LimitsOverlappingFaults = ClientLimits{Gap: 4, FailedBase: 2, FailedPerFault: 8, Streak: 6}
+	LimitsOverlappingFaults = ClientLimits{
+		Gap: 4, FailedBase: 2, FailedPerFault: 8, Streak: 6,
+		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
+	}
 	// LimitsRestartedPrimary is for a window in which the container of a primary crashes or is OOM-killed.
 	// The restart guard of an ephemeral cluster keeps Redis from starting again in the same pod, so the
 	// pod is recreated and the shard is failed over like one of a lost pod; a persistent node comes back
 	// by itself, often before the cluster starts a failover. Clients fail many writes (those of the slots
 	// of the shard) but the gap is bounded by the failover.
-	LimitsRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 64, Streak: 6}
+	LimitsRestartedPrimary = ClientLimits{
+		Gap: 3, FailedBase: 2, FailedPerFault: 64, Streak: 6,
+		Recovery: RecoveryBounds{Back: 8, Waited: 5, Exposure: 8, PerFault: true},
+	}
 	// LimitsPartitionedPrimary is for a window in which a primary is cut off from the cluster while it
 	// keeps serving clients, until the cluster fails it over and the partition is lifted.
-	LimitsPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 28, Streak: 6}
+	LimitsPartitionedPrimary = ClientLimits{
+		Gap: 3, FailedBase: 2, FailedPerFault: 28, Streak: 6,
+		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
+	}
 	// LimitsReserveFault is for an upgrade in which an abrupt fault hits the reserve pod that is
 	// synchronizing: the handover of the shard waits for it, so the window is longer than the one of
 	// a graceful deletion, but no client is meant to notice more than a few writes.
-	LimitsReserveFault = ClientLimits{Gap: 1.5, FailedBase: 2, FailedPerFault: 4, Streak: 2}
+	LimitsReserveFault = ClientLimits{
+		Gap: 1.5, FailedBase: 2, FailedPerFault: 4, Streak: 2,
+		Recovery: RecoveryBounds{Back: 13, Waited: 12, Exposure: 13},
+	}
 	// LimitsOperation is for an operation (an upgrade or a change of the topology) with faults
 	// injected while it runs.
-	LimitsOperation = ClientLimits{Gap: 3, FailedBase: 8, FailedPerFault: 8, Streak: 6}
+	LimitsOperation = ClientLimits{
+		Gap: 3, FailedBase: 8, FailedPerFault: 8, Streak: 6,
+		Recovery: RecoveryBounds{Back: 13, Waited: 13, Exposure: 13},
+	}
 	// LimitsSoakOperation is for an operation of the soak, whose faults are drawn from every kind,
 	// abrupt ones included: some of them (a primary restarted in its pod, a partition) fail many more
 	// writes than a deletion does.
-	LimitsSoakOperation = ClientLimits{Gap: 3, FailedBase: 16, FailedPerFault: 40, Streak: 12}
+	LimitsSoakOperation = ClientLimits{
+		Gap: 3, FailedBase: 16, FailedPerFault: 40, Streak: 12,
+		Recovery: RecoveryBounds{Back: 21, Waited: 12, Exposure: 21},
+	}
 	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
 	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 12}
 
@@ -113,18 +143,30 @@ var (
 
 	// LimitsNoReplicaPrimaryFault is for a window in which a primary of a cluster without replicas is
 	// deleted or killed without grace, alone or together with Robin or the operator.
-	LimitsNoReplicaPrimaryFault = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: noReplicaStreak}
+	LimitsNoReplicaPrimaryFault = ClientLimits{
+		Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: noReplicaStreak,
+		Recovery: RecoveryBounds{Back: 4, Waited: 2.5, PerFault: true},
+	}
 	// LimitsNoReplicaRestartedPrimary is for a window in which the container of a primary of such a
 	// cluster crashes or is OOM-killed.
-	LimitsNoReplicaRestartedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 220, Streak: noReplicaStreak}
+	LimitsNoReplicaRestartedPrimary = ClientLimits{
+		Gap: 3, FailedBase: 2, FailedPerFault: 220, Streak: noReplicaStreak,
+		Recovery: RecoveryBounds{Back: 3.5, Waited: 2, PerFault: true},
+	}
 	// LimitsNoReplicaPartitionedPrimary is for a window in which a primary of such a cluster is cut off
 	// from the rest of the cluster.
-	LimitsNoReplicaPartitionedPrimary = ClientLimits{Gap: 3, FailedBase: 2, FailedPerFault: 200, Streak: noReplicaStreak}
+	LimitsNoReplicaPartitionedPrimary = ClientLimits{
+		Gap: 3, FailedBase: 2, FailedPerFault: 200, Streak: noReplicaStreak,
+		Recovery: RecoveryBounds{Back: 3, Waited: 1.5, PerFault: true},
+	}
 	// LimitsNoReplicaOperation is for an operation (a scale or an upgrade) of such a cluster with faults
 	// injected while it runs. It is the allowance of the operation itself: the soak adds what the limits
 	// of each fault it injected allow (a deletion about 15 writes, a partition about 100, an OOM kill up
 	// to 150), so it is not multiplied by the number of faults.
-	LimitsNoReplicaOperation = ClientLimits{Gap: 3, FailedBase: 40, Streak: noReplicaStreak}
+	LimitsNoReplicaOperation = ClientLimits{
+		Gap: 3, FailedBase: 40, Streak: noReplicaStreak,
+		Recovery: RecoveryBounds{Back: 21, Waited: 12.5},
+	}
 	// LimitsNoReplicaSoak is for a whole soak of such a cluster, which fails a larger fraction of the
 	// writes than one with replicas because each lost primary refuses writes until its pod is back.
 	LimitsNoReplicaSoak = ClientLimits{Gap: 3, FailedRatio: 0.10, Streak: noReplicaStreak}
@@ -139,9 +181,15 @@ var (
 	// replicas is lost (a deletion, a kill without grace, a crash or an OOM kill of its container,
 	// alone or together with Robin or the operator). A partition keeps its node and its data and has
 	// LimitsNoReplicaPartitionedPrimary.
-	LimitsNoReplicaLostPrimary = ClientLimits{Gap: 5, FailedBase: 2, FailedPerFault: 150, Streak: noReplicaLostStreak}
+	LimitsNoReplicaLostPrimary = ClientLimits{
+		Gap: 5, FailedBase: 2, FailedPerFault: 150, Streak: noReplicaLostStreak,
+		Recovery: RecoveryBounds{Back: 4, Waited: 2.5, PerFault: true},
+	}
 	// LimitsNoReplicaLostOperation is for an operation of such a cluster with faults injected while it runs.
-	LimitsNoReplicaLostOperation = ClientLimits{Gap: 5, FailedRatio: 0.5, Streak: noReplicaLostStreak}
+	LimitsNoReplicaLostOperation = ClientLimits{
+		Gap: 5, FailedRatio: 0.5, Streak: noReplicaLostStreak,
+		Recovery: RecoveryBounds{Back: 21, Waited: 12.5},
+	}
 	// LimitsNoReplicaLostSoak is for a whole soak of such a cluster.
 	LimitsNoReplicaLostSoak = ClientLimits{Gap: 5, FailedRatio: 0.3, Streak: noReplicaLostStreak}
 )

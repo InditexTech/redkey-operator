@@ -370,8 +370,40 @@ REDUNDANCY primary redis-cluster-0: 52.3s from the first fault until every repli
   compare it with windows of the same kind, not with a fault on a Ready cluster. The node drains measure
   the exposure exactly.
 
-Nothing is bounded yet: the lines are there to calibrate the limits, as the client limits were (#140), with
-runs in `warn` mode. They appear in the log of every job, whether it passes or fails.
+Since #160 the recovery is bounded too, because a recovery that takes minutes can fail few writes and pass the
+client limits, and a shard left with a single copy for as long is the number that says how likely a second fault is to
+lose data.
+
+- **The unit.** The bounds are counted in recovery units: the `cluster-node-timeout` (how long a node takes to be
+  flagged as failing) plus the time a pod took to be Ready when the cluster was created (how long it takes to be
+  replaced), at least 10 s. The spec logs it, `BOUNDS UNIT: node timeout 5s + pod Ready 14s = 19s`, so the bounds hold
+  in a slower or a faster environment.
+- **What is bounded.** Each kind of window has bounds for the three measures above, as a field of the same
+  constants as the client limits, so `checkProbe` compares both with one call. A measure that the window does not have
+  (no fault, or a cluster without replicas) is left out. The bounds of a window of faults are multiplied by the number
+  of faults in it, because each one restarts the recovery; those of an operation are not.
+- **What it prints.** `BOUNDS <window>: back 25.1s of 82.5s, waited 11.5s of 97.5s, exposure 23.1s of 82.5s`, and, when
+  one is exceeded, the failure or, in `warn` mode, `LIMITS WARNING: the recovery from <window> took too long ...`.
+  `CHAOS_CLIENT_LIMITS` (`enforce`, `warn`, `off`) and `CHAOS_CLIENT_LIMITS_FACTOR` apply to both.
+
+| Window | Back | Waited | Exposure | Worst on the runner (back / waited / exposure) |
+| ------ | ---: | -----: | -------: | ---------------------------------------------- |
+| A replica deleted, or an abrupt fault on a replica | 8 | 6.5 | 8 | 82.8 s / 65.6 s / 80.8 s |
+| A primary lost (deleted, killed, with Robin or the operator), or cut off from the cluster | 5.5 | 4.5 | 5.5 | 54.4 s / 42.1 s / 52.5 s |
+| A primary whose container crashes or is OOM-killed | 8 | 5 | 8 | 82.8 s / 51.8 s / 81.1 s |
+| An upgrade with a fault on the reserve pod | 13 | 12 | 13 | 133.8 s / 121.8 s / 132.1 s |
+| An operation of a spec with a fault in it | 13 | 13 | 13 | 132.7 s / 131.7 s / 131.2 s |
+| An operation of the soak | 21 | 12 | 21 | 219.9 s / 122.3 s / 217.7 s |
+| Without replicas: a primary lost | 4 | 2.5 | - | 38.5 s / 24.8 s |
+| Without replicas: a container that crashes or is OOM-killed | 3.5 | 2 | - | 34.4 s / 14.6 s |
+| Without replicas: a primary cut off from the cluster | 3 | 1.5 | - | 30.7 s / 10.4 s |
+| Without replicas: an operation | 21 | 12.5 | - | 212.2 s / 129.5 s |
+
+They were calibrated with the same runs as the client limits (#161: three full runs and three soaks of two hours on a
+hosted runner, 15 jobs, in `warn` mode) so that no window used more than 70 % of a bound with the smallest unit
+(15 s). The upgrade with a fault on the reserve pod and the scale-down in which a primary crashes take two minutes
+because the operation goes on after the fault, which is why they have the bounds of an operation. A shard without a
+second copy for 80 s is what a replica that synchronizes takes in the soak, with its ballast.
 
 #### Calibrating from the logs
 
@@ -945,8 +977,8 @@ of `workflow_dispatch` themselves can only be tried once the workflow is on the 
 | `CHAOS_SOAK_DURATION` | `20m` | How long each soak spec keeps the cluster under load and disruption, as a Go duration (`12m`, `1h`). |
 | `CHAOS_SEED` | *(auto: Ginkgo random seed)* | Fixed RNG seed for reproducibility. The seed used is printed at suite start so a failing run can be replayed. |
 | `CHAOS_K6_VUS` | `10` | Number of k6 virtual users generating load. |
-| `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
-| `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit, for a runner slower than the one they were calibrated on (for example `2`). |
+| `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits), or a recovery took more than its [bounds](#recovery-time): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
+| `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit and every bound of a recovery, for a runner slower than the one they were calibrated on (for example `2`). |
 | `CHAOS_TIMEOUT` | `180m` (`120m` with `TEST_PARALLEL_PROCESS` above 1) | Time limit of the whole Ginkgo run, as a Go duration. Raise it when the soak lasts hours (for example `CHAOS_TIMEOUT=330m`). |
 | `CHAOS_BIGDATA_MIB` | `256` | MiB of data on each primary of the [`bigdata` specs](#large-datasets-label-bigdata-replicated), in a cluster of three primaries. The recovery timeouts grow in proportion above 256. |
 | `CHAOS_BALLAST_KEYS`, `CHAOS_BALLAST_SIZE` | `60000`, `1024` | Number of keys without TTL that the regular specs write before each spec, and the size of each value in bytes. |
