@@ -61,10 +61,25 @@ func antiAffinityOverride() *redkeyv1beta1.PartialStatefulSet {
 	}
 }
 
-var _ = Describe("Chaos with replicas: node drains (3 primaries, 1 replica, PodDisruptionBudget maxUnavailable 1)",
-	Label("chaos", "replicated", "drain"), func() {
+var _ = Describe(
+	"Chaos with replicas: node drains (3 primaries, 1 replica, PodDisruptionBudget maxUnavailable 1)",
+	Label("chaos", "replicated", "drain"), drainSpecs(false))
+
+var _ = Describe(
+	"Chaos with replicas, larger datasets: node drains (3 primaries, 1 replica, PodDisruptionBudget maxUnavailable 1)",
+	Label("bigdata", "replicated", "drain"), drainSpecs(true))
+
+// drainSpecs returns the node-drain specs. With bigdata the cluster holds CHAOS_BIGDATA_MIB MiB per primary
+// (see replicated_bigdata_test.go): the replacement of a drained pod then synchronizes a whole shard, which is
+// the interval that these specs measure between Kubernetes calling it Ready and the shard being redundant. Those
+// specs log what the client saw instead of comparing it with the limits, log how long each took (BIGDATA) and
+// require that no Redis container was restarted.
+func drainSpecs(bigdata bool) func() {
+	return func() {
 		var fx *replicatedFixture
 		var nodeOf map[string]string
+		var perPrimaryMiB int
+		var restore func()
 
 		BeforeEach(func() {
 			workers, err := framework.WorkerNodes(ctx, k8sClientset)
@@ -80,10 +95,23 @@ var _ = Describe("Chaos with replicas: node drains (3 primaries, 1 replica, PodD
 					drainWorkers, schedulable))
 			}
 
+			name := fmt.Sprintf("chaos-rep-dr-%d", GinkgoParallelProcess())
 			opts := framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false)
+			if bigdata {
+				perPrimaryMiB = framework.BigdataMiB()
+				restore = scaleTimeoutsForDataset(perPrimaryMiB)
+				name = fmt.Sprintf("chaos-big-dr-%d", GinkgoParallelProcess())
+				opts = framework.BigdataClusterOptions(clusterName, "", 3, 1, perPrimaryMiB)
+			}
 			opts.Pdb = redkeyv1beta1.Pdb{Enabled: true, PdbSizeUnavailable: intstr.FromInt32(1)}
 			opts.StatefulSetOverride = antiAffinityOverride()
-			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-dr-%d", GinkgoParallelProcess()), opts)
+			if bigdata {
+				fx = newReplicatedFixtureWithBallast(name, opts,
+					framework.BigdataBallastKeys(perPrimaryMiB, ballastSize), ballastSize)
+				fx.logOnly = true
+			} else {
+				fx = newReplicatedFixture(name, opts)
+			}
 			fx.startLoad()
 
 			By("verifying each Redis pod has its own node and the budget exists")
@@ -102,7 +130,22 @@ var _ = Describe("Chaos with replicas: node drains (3 primaries, 1 replica, PodD
 			Expect(pdb.Spec.MaxUnavailable.IntValue()).To(Equal(1))
 		})
 
-		AfterEach(func() { fx.teardown() })
+		AfterEach(func() {
+			fx.teardown()
+			if restore != nil {
+				restore()
+			}
+		})
+
+		// bigdataDone logs how long a window took with the dataset and requires that no Redis container was
+		// restarted: the dataset, with the fork of a synchronization, must fit the memory of the nodes.
+		bigdataDone := func(what string, start time.Time) {
+			GinkgoHelper()
+			if bigdata {
+				fx.logBigdata(what, start, perPrimaryMiB)
+				fx.expectNoRedisRestarts()
+			}
+		}
 
 		// cordon cordons a node for the spec and uncordons it when the spec ends.
 		cordon := func(node string) {
@@ -149,6 +192,7 @@ var _ = Describe("Chaos with replicas: node drains (3 primaries, 1 replica, PodD
 			fx.waitRecovered("the drain of the node of a primary")
 			fx.checkProbe("drain of the node of a primary", start, time.Now(), framework.LimitsPrimaryFault, 1)
 			fx.finish()
+			bigdataDone("a drain of the node of a primary", start)
 		})
 
 		It("measures a second drain right after the first, on another shard", func() {
@@ -197,5 +241,7 @@ var _ = Describe("Chaos with replicas: node drains (3 primaries, 1 replica, PodD
 			fx.waitRecovered("two consecutive node drains")
 			fx.checkProbe("two consecutive node drains", start, time.Now(), framework.LimitsPrimaryFault, 2)
 			fx.finish()
+			bigdataDone("two consecutive node drains", start)
 		})
-	})
+	}
+}

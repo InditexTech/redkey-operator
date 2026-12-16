@@ -20,8 +20,8 @@
 #   - smoke:      the level of the same name, a handful of representative specs of every area, all on one
 #                 single-node cluster. It is the only group of its level: smoke is not split by replicas.
 #   - bigdata:    the level of the same name, the specs of a cluster with replicas that holds a large dataset
-#                 (256 MiB per primary unless bigdata-mib says otherwise). The level has no other group: the
-#                 specs are in the replicas group, and the full level does not run them.
+#                 (256 MiB per primary unless bigdata-mib says otherwise). Its specs are in the replicas
+#                 group and its node drains in the drain group; the full level does not run them.
 name: Chaos tests on demand
 permissions:
   contents: read
@@ -184,8 +184,7 @@ jobs:
           echo
         } >> "$GITHUB_STEP_SUMMARY"
 
-        # name | filter to count the specs | make target | LABEL given to it. The drain specs all carry the
-        # same labels, so the filter selects all of them or none, and its target sets its own label.
+        # name | filter to count the specs | make target | LABEL given to it.
         add_group() {
           local name="$1" filter="$2" target="$3" make_label="$4" multinode="$5" specs
           specs="$(count_specs "${filter}")"
@@ -208,7 +207,7 @@ jobs:
           add_group noreplicas "(${filter}) && !replicated && !soak && !drain" test-chaos "(${filter}) && !replicated && !soak && !drain" false
           add_group soak "(${filter}) && soak && replicated && !drain" test-chaos "(${filter}) && soak && replicated && !drain" false
           add_group soak-noreplicas "(${filter}) && soak && !replicated && !drain" test-chaos "(${filter}) && soak && !replicated && !drain" false
-          add_group drain "(${filter}) && drain" test-chaos-drain drain true
+          add_group drain "(${filter}) && drain" test-chaos-drain "(${filter}) && drain" true
         fi
 
         if [[ "${matrix}" == '[]' ]]; then

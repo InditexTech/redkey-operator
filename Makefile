@@ -448,8 +448,8 @@ endif
 KIND_CLUSTER_CHAOS_DRAIN ?= $(NAME)-test-chaos-drain
 
 .PHONY: test-chaos-drain
-test-chaos-drain: ## Run the node-drain chaos specs in a multi-node Kind cluster (1 control plane, 7 workers).
-	$(MAKE) test-chaos KIND_CLUSTER_CHAOS=$(KIND_CLUSTER_CHAOS_DRAIN) KIND_CONFIG=test/config/kind-config-drain.yaml LABEL=drain
+test-chaos-drain: ## Run the node-drain chaos specs in a multi-node Kind cluster (1 control plane, 7 workers). LABEL='bigdata && drain' runs the ones with a large dataset.
+	$(MAKE) test-chaos KIND_CLUSTER_CHAOS=$(KIND_CLUSTER_CHAOS_DRAIN) KIND_CONFIG=test/config/kind-config-drain.yaml LABEL='$(or $(LABEL),drain)'
 
 .PHONY: cleanup-test-chaos
 cleanup-test-chaos: ## Tear down the Kind cluster used for chaos tests

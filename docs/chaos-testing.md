@@ -540,6 +540,11 @@ limit twice that, for the copy on write of the fork).
 | Upgrade | A Rolling N+1 upgrade: the reserve pods of each shard synchronize the whole shard. The time of each synchronization is logged (`BIGDATA upgrade, shard N: the reserve pods synchronized in <t>`). |
 | Scale-up 3→4 | The slots that the new primary takes are migrated with their data. |
 | Scale-down 4→3 | The slots of the removed primary are migrated away. The total of the data does not change. |
+| Node drain of a primary | The node of a primary is drained through the Eviction API with the PodDisruptionBudget (the [node drains](#node-drains-label-chaos-replicated-drain) fixture). The replacement synchronizes a whole shard, so the interval between Kubernetes calling it Ready and the shard being redundant again, which the drain specs print, is as long as the data makes it. |
+| Two consecutive node drains | A second drain, on another shard, right after the first replacement is Ready: with a large dataset the first shard is still synchronizing when the budget decides. |
+
+The node drains need the Kind cluster with seven workers, so they run in the `drain` job, with
+`make test-chaos-drain LABEL='bigdata && drain'`.
 
 The size is the data of each primary in a cluster of three, so when the cluster grows to four primaries
 each holds less, and it holds the same again after it shrinks. The recovery timeouts are the regular
@@ -619,7 +624,8 @@ make test-chaos LABEL='soak && !replicated' CHAOS_SOAK_DURATION=15m
 # The node drains, in a multi-node Kind cluster created for them
 make test-chaos-drain
 
-# The specs with a large dataset (256 MiB per primary; opt in, no other filter runs them)
+# The same drains with a large dataset
+make test-chaos-drain LABEL='bigdata && drain' (256 MiB per primary; opt in, no other filter runs them)
 make test-chaos LABEL=bigdata
 make test-chaos LABEL=bigdata CHAOS_BIGDATA_MIB=1024
 ```
@@ -699,7 +705,7 @@ has specs, each on its own runner and cluster, so a group that has none is not r
 | `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`) and the [scale-up that loses pod 0](#scale-up-without-replicas-pod-0-lost-label-chaos-scale-up), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
 | `soak` | `<filter> && soak && replicated` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
 | `soak-noreplicas` | `<filter> && soak && !replicated` | Single-node Kind. The two [soaks without replicas](#soak-without-replicas-label-chaos-soak-persistent), the persistent one and the [ephemeral one](#soak-without-replicas-ephemeral-label-chaos-soak), one after the other, in a job of their own so that the soak job does not take longer and a full run keeps its time. |
-| `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. |
+| `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. At `level=bigdata` it runs the [node drains with a large dataset](#large-datasets-label-bigdata-replicated). |
 | `smoke` | `<filter>`, with the `smoke` level | Single-node Kind. The only job of the `smoke` level: its specs are few and short, so they are not split by replicas. |
 
 Robin is not checked out on the runner. `Plan` resolves `robin-ref` to a commit, and every job builds
@@ -756,9 +762,9 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 66 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 61 specs. |
+| Everything | `chaos` | 68 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 61 specs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
-| Cluster | `replicated` | 52 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
+| Cluster | `replicated` | 54 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
 | | `r2` | 1 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
 | | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
@@ -770,8 +776,8 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | Kind of fault | `abrupt` | 27 | Crash of Redis, kill without grace, OOM and network partition. |
 | Storage | `persistent` | 9 | Clusters with persistent volumes. |
 | Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
-| Environment | `drain` | 2 | Node drains. They need the Kind cluster with 7 workers, so they run in their own job. |
-| Size | `bigdata` | 5 | A replica, a primary, an upgrade, a scale-up and a scale-down with a large dataset. Only `level=bigdata` and `LABEL=bigdata` run them; see [Large datasets](#large-datasets-label-bigdata-replicated). |
+| Environment | `drain` | 4 | Node drains: 2 with the regular dataset and 2 with a large one (`bigdata`). They need the Kind cluster with 7 workers, so they run in their own job. |
+| Size | `bigdata` | 7 | A replica, a primary, an upgrade, a scale-up, a scale-down and two node drains with a large dataset. Only `level=bigdata` and `LABEL=bigdata` run them; see [Large datasets](#large-datasets-label-bigdata-replicated). |
 
 What to run when:
 
