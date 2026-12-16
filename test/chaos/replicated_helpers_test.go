@@ -317,6 +317,11 @@ func (fx *replicatedFixture) expectClient(label string) {
 		Should(Succeed(), "no client could write and read after %s", label)
 }
 
+// maxDiagnosedWindow is the longest window for which a breach of the client limits prints the diagnostics of
+// the window (see framework.WindowDiagnostics): the operations and faults of a soak last minutes, the soak itself
+// an hour.
+const maxDiagnosedWindow = 30 * time.Minute
+
 // checkProbe logs what the client probe saw in [from, to], a window with the given number of faults:
 // how many writes were acknowledged and how many failed, the longest time without an acknowledged
 // write and the longest run of failures. It then compares it with the limits and fails the spec when
@@ -348,6 +353,11 @@ func (fx *replicatedFixture) checkProbe(what string, from, to time.Time, limits 
 	}
 	msg := fmt.Sprintf("the client probe saw too much during %s (%d faults): %s", what, faults,
 		strings.Join(violations, "; "))
+	// A passing job leaves no logs, and the pods that were lost took theirs with them: what is left is printed
+	// now, while the survivors still hold it. Not for a whole soak, whose logs are those of an hour.
+	if to.Sub(from) <= maxDiagnosedWindow {
+		GinkgoWriter.Print(framework.WindowDiagnostics(ctx, k8sClientset, fx.ns(), clusterName, from))
+	}
 	if mode == framework.LimitsWarn {
 		GinkgoWriter.Printf("LIMITS WARNING: %s\n", msg)
 		return
