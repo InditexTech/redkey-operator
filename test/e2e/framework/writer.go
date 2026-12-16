@@ -66,10 +66,11 @@ type WriterPod struct {
 	Prefix    string
 }
 
-// WriterEvent is one SET of a WriterPod: when it returned and whether it replied OK.
+// WriterEvent is one SET of a WriterPod: the index of its key, when it returned and whether it replied OK.
 type WriterEvent struct {
-	Time time.Time
-	OK   bool
+	Index int
+	Time  time.Time
+	OK    bool
 }
 
 // WriterResult summarizes the log of a WriterPod.
@@ -87,6 +88,18 @@ type WriterWindow struct {
 	Failed int           // SETs that did not
 	Streak int           // longest run of consecutive failed SETs
 	Gap    time.Duration // longest time without an acknowledged SET
+}
+
+// AckTimes returns, for each acknowledged key index, when its SET returned. A SET logged without a
+// time is left out.
+func (r WriterResult) AckTimes() map[int]time.Time {
+	times := make(map[int]time.Time, len(r.Acked))
+	for _, e := range r.Events {
+		if e.OK && !e.Time.IsZero() {
+			times[e.Index] = e.Time
+		}
+	}
+	return times
 }
 
 // Window summarizes the SETs that returned in [from, to]: how many were acknowledged and how many
@@ -240,9 +253,9 @@ func ParseWriterLog(logs string) WriterResult {
 		}
 		switch fields[0] {
 		case "ACK":
-			res.Events = append(res.Events, WriterEvent{Time: at, OK: true})
+			res.Events = append(res.Events, WriterEvent{Index: i, Time: at, OK: true})
 		case "ERR":
-			res.Events = append(res.Events, WriterEvent{Time: at})
+			res.Events = append(res.Events, WriterEvent{Index: i, Time: at})
 		}
 		switch fields[0] {
 		case "ACK":

@@ -93,6 +93,9 @@ type replicatedFixture struct {
 	// injects hundreds, on a loaded runner); partitions and unprovenPartitions count them for its summary.
 	softPartitionCheck             bool
 	partitions, unprovenPartitions int
+	// upgradeSpans are the periods in which an upgrade ran, in which a reserve pod is a replica of a shard
+	// (see expectAckedWrites).
+	upgradeSpans []framework.TimeSpan
 }
 
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
@@ -1032,14 +1035,28 @@ func (fx *replicatedFixture) readyForFault() bool {
 // expectAckedWrites stops the client probe and requires every write that it saw acknowledged to be
 // in the cluster with its value. The cluster must persist every write before it replies for this to
 // hold across crashes (see noReplicasPersistentRedisConfig).
+//
+// The requirement holds because the cluster has no replica to take a shard over, and it does not hold
+// during an upgrade: the reserve pod is a replica of the shard that it receives, and Redis promotes it by
+// itself when the primary is isolated or killed, so the writes that the primary acknowledged in the
+// meantime are lost, as with any asynchronous replica (redkey-operator#177). The writes that were lost
+// and acknowledged during an upgrade are reported and the others fail the spec.
 func (fx *replicatedFixture) expectAckedWrites() {
 	By("verifying that every write the client saw acknowledged is still in the cluster")
 	res, err := fx.probe.Stop(ctx)
 	Expect(err).NotTo(HaveOccurred())
 	values, err := e2e.ReadClusterKeys(ctx, k8sClient, fx.ns(), clusterName, framework.ProbeKeyPrefix+":*")
 	Expect(err).NotTo(HaveOccurred())
-	missing := e2e.MissingKeys(values, framework.ProbeKeyPrefix, res.Acked)
-	GinkgoWriter.Printf("ACKED: %d writes acknowledged, %d missing\n", len(res.Acked), len(missing))
-	Expect(missing[:min(len(missing), 20)]).To(BeEmpty(),
-		"%d of the %d acknowledged writes are not in the cluster", len(missing), len(res.Acked))
+	ackedAt := res.AckTimes()
+	lost := e2e.MissingIndexes(values, framework.ProbeKeyPrefix, res.Acked)
+	duringUpgrade, otherwise := framework.SplitLostWrites(lost, ackedAt, fx.upgradeSpans)
+	GinkgoWriter.Printf("ACKED: %d writes acknowledged, %d missing, %d of them acknowledged during an upgrade\n",
+		len(res.Acked), len(lost), len(duringUpgrade))
+	if len(duringUpgrade) > 0 {
+		GinkgoWriter.Printf("ACKED lost during an upgrade, not required (a reserve pod is a replica):\n%s\n",
+			framework.DescribeLostWrites(framework.ProbeKeyPrefix, duringUpgrade, ackedAt))
+	}
+	Expect(otherwise).To(BeEmpty(),
+		"%d of the %d acknowledged writes are not in the cluster and were not acknowledged during an upgrade:\n%s",
+		len(otherwise), len(res.Acked), framework.DescribeLostWrites(framework.ProbeKeyPrefix, otherwise, ackedAt))
 }

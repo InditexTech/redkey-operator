@@ -38,3 +38,16 @@ func TestWriterResultWindow(t *testing.T) {
 		t.Fatalf("Window without acknowledgements = %+v, want a gap of 5s", out)
 	}
 }
+
+func TestWriterResultAckTimes(t *testing.T) {
+	res := ParseWriterLog("ACK 0 1797450647463\nERR 1 1797450647500 10.244.0.1 CLUSTERDOWN\nACK 2 1797450647583\nACK 3\n")
+
+	times := res.AckTimes()
+
+	if len(times) != 2 {
+		t.Fatalf("AckTimes = %v, want the two acknowledged writes with a time, not the failed one or the one without", times)
+	}
+	if got, want := times[2], time.UnixMilli(1797450647583); !got.Equal(want) {
+		t.Errorf("the time of write 2 is %v, want %v", got, want)
+	}
+}

@@ -306,14 +306,23 @@ func ReadClusterKeys(ctx context.Context, c client.Client, namespace, clusterNam
 	return values, nil
 }
 
+// MissingIndexes returns the indexes, among the given ones, whose key prefix:i values does not hold with the value i.
+func MissingIndexes(values map[string]string, prefix string, indexes []int) []int {
+	var missing []int
+	for _, i := range indexes {
+		if values[KeyName(prefix, i)] != strconv.Itoa(i) {
+			missing = append(missing, i)
+		}
+	}
+	return missing
+}
+
 // MissingKeys returns the keys prefix:i, for each index, that values does not hold with the value i.
 func MissingKeys(values map[string]string, prefix string, indexes []int) []string {
-	var missing []string
-	for _, i := range indexes {
-		key := KeyName(prefix, i)
-		if values[key] != strconv.Itoa(i) {
-			missing = append(missing, key)
-		}
+	missingIndexes := MissingIndexes(values, prefix, indexes)
+	missing := make([]string, 0, len(missingIndexes))
+	for _, i := range missingIndexes {
+		missing = append(missing, KeyName(prefix, i))
 	}
 	return missing
 }
