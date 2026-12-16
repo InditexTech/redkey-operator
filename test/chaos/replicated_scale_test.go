@@ -138,7 +138,8 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 					fx.waitRecovered(abruptDesc(kind, true) + " during a scale-down from 4 to 3 primaries")
 					limits := framework.LimitsOperation
 					if kind == framework.AbruptCrash {
-						limits = abruptLimits(kind, true) // the pod is recreated, which costs a failover
+						// The pod is recreated, which costs a failover, and the scale-down goes on after it.
+						limits = abruptLimits(kind, true).WithRecovery(framework.LimitsOperation.Recovery)
 					}
 					fx.checkProbe("scale-down with "+abruptDesc(kind, true), start, time.Now(), limits, 1)
 					fx.finish()
