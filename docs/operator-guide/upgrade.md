@@ -173,7 +173,7 @@ Robin applies the `RedkeyConfig`s one at a time, and a configuration that is `In
 the one that corrects it included. An upgrade to an image that cannot be pulled never completes: the extra pods of the
 Rolling N+1 never become Ready, the `Redkey` stays in `Upgrading` (`AddingExtraNode`), and the
 [`Progressing` condition](../redkey-cluster-status.md#progressing-condition) turns `False` with the reason `NoProgress` after one
-hour. Robin never abandons an operation because it takes long: there is no timeout that fits a large upgrade and a typo in
+hour (the default, see [`noProgressThresholdSeconds`](dynamic-configuration.md#which-settings-are-hot-reloadable)). Robin never abandons an operation because it takes long: there is no timeout that fits a large upgrade and a typo in
 an image tag. The owner of the cluster, who knows that the operation is stuck, can ask for the next change to be
 **forced** with the annotation `redkey.inditex.dev/config-force-apply: "true"` on the `Redkey`, in the same update as the
 correction (see [An upgrade does not start](troubleshooting.md#an-upgrade-does-not-start-upgrading-for-ever) for the commands and

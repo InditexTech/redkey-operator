@@ -104,6 +104,7 @@ All subfields are optional. Any value omitted from the CR keeps Robin's built-in
   - `intervalSeconds` (int): idle interval between reconciliation cycles when there is no pending work.
   - `intervalOnErrorSeconds` (int): retry interval after a reconciliation error.
   - `intervalOnWaitSeconds` (int): interval used while waiting for readiness or convergence.
+  - `noProgressThresholdSeconds` (int, `>= 0`): how long the configuration being applied can go without its status, its substatus or its pods changing before the [`Progressing` condition](../redkey-cluster-status.md#progressing-condition) of the `Redkey` is `False` with the reason `NoProgress`. It only reports: Robin never abandons an operation because it takes long. Omitted, Robin uses its own default, one hour; `0` turns the report off. It has to be longer than the slowest step of a healthy operation, which is the synchronization of a shard and takes from seconds with a small dataset to tens of minutes with a large one: a value that is too short reports healthy operations as stalled, and one that is too long delays the report of a real stall. Robin reads it from the configuration being applied, so it can go in the same update as the upgrade it refers to (it needs a Robin that includes redkey-robin#140; an older Robin ignores it).
 - `cluster`: controls how Robin connects to and operates on the Redis cluster.
   - `connectionMaxRetries` (int): maximum retries to connect to a Redis node.
   - `connectionBackOffSeconds` (int): back-off time in seconds between two consecutive connection attempts.
