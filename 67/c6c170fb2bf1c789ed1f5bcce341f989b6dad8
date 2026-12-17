@@ -1,0 +1,54 @@
+docs/operator-guide/dynamic-configuration.md
+  s_00d6d1a4b466b8::t_10785fb07e23d0 32
+  s_00d6d1a4b466b8::t_7a7ed31ada9051 33
+  s_00d6d1a4b466b8::t_e2a110f3249e37 20
+docs/operator-guide/troubleshooting.md
+  s_00d6d1a4b466b8::t_49babd971eb280 95-97
+charts/redkey/values.yaml
+  s_00d6d1a4b466b8::t_7ed6170c4180e8 109-112
+docs/architecture.md
+  s_00d6d1a4b466b8::t_34d3e2c0dcacdf 123
+docs/operator-guide/robin.md
+  s_00d6d1a4b466b8::t_3abf312219b3f0 107
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_95eaa7d0c35ce3 14
+api/v1beta1/redkey_types.go
+  s_00d6d1a4b466b8::t_17842a418bcfea 352-361
+internal/controller/redkey_config_test.go
+  s_00d6d1a4b466b8::t_53af1239118d6d 184-227
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_b9e87fc4f83415 183-186
+docs/operator-guide/upgrade.md
+  s_00d6d1a4b466b8::t_2e987c57eca612 176
+test/integration/config_creation_test.go
+  s_00d6d1a4b466b8::t_4b4fef2e1ceea0 173-176
+  s_00d6d1a4b466b8::t_ae8dfc4414085c 223-252
+  s_00d6d1a4b466b8::t_f4d1394305b720 210
+  s_00d6d1a4b466b8::t_fbf6d5134b33cd 155
+api/v1beta1/zz_generated.deepcopy.go
+  s_00d6d1a4b466b8::t_2ef9f52085cfe2 827-831
+charts/redkey-operator/crds/redkeyconfigs-crd.yaml
+  s_00d6d1a4b466b8::t_d47ff6300c7e33 9449-9458
+charts/redkey-operator/crds/redkeys-crd.yaml
+  s_00d6d1a4b466b8::t_712c2cb774a9b8 9513-9522
+config/crd/bases/redkey.inditex.dev_redkeyconfigs.yaml
+  s_00d6d1a4b466b8::t_63932dd078f59e 9447-9456
+config/crd/bases/redkey.inditex.dev_redkeys.yaml
+  s_00d6d1a4b466b8::t_2cc144f38e1ade 9511-9520
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "67c6c170fb2bf1c789ed1f5bcce341f989b6dad8",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
