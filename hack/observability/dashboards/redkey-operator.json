@@ -544,7 +544,7 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 4,
+        "w": 3,
         "x": 0,
         "y": 7
       },
@@ -608,8 +608,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 4,
-        "x": 4,
+        "w": 3,
+        "x": 3,
         "y": 7
       },
       "id": 62,
@@ -676,8 +676,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 4,
-        "x": 8,
+        "w": 3,
+        "x": 6,
         "y": 7
       },
       "id": 63,
@@ -744,8 +744,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 4,
-        "x": 12,
+        "w": 3,
+        "x": 9,
         "y": 7
       },
       "id": 64,
@@ -809,7 +809,7 @@
       "gridPos": {
         "h": 5,
         "w": 4,
-        "x": 16,
+        "x": 12,
         "y": 7
       },
       "id": 76,
@@ -877,7 +877,7 @@
       "gridPos": {
         "h": 5,
         "w": 4,
-        "x": 20,
+        "x": 16,
         "y": 7
       },
       "id": 77,
@@ -911,6 +911,74 @@
         }
       ],
       "title": "Unhealthy",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Redkeys whose Progressing condition is currently False (redkey_status_condition, active series only): the configuration being applied has made no progress for longer than the Robin threshold (reason NoProgress). Redkeys scaled to zero and Redkeys at rest (True/Idle) are not counted, nor are those whose operation Robin has not reported on yet (Unknown/Reconciling). The Not Progressing Redkeys table lists them. Shows No data (not 0) when redkey_status_condition is not being scraped, e.g. before the operator exposing it is rolled out or while scraping fails, or when no Redkey exists.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 20,
+        "y": 7
+      },
+      "id": 81,
+      "options": {
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count(max by (namespace, name) (redkey_status_condition{condition=\"Progressing\", status=\"false\"} == 1)) or (count(max by (namespace, name) (redkey_status_condition{condition=\"Progressing\"})) * 0)",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Not Progressing",
       "type": "stat"
     },
     {
@@ -1104,7 +1172,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Number of Redkeys whose condition currently has each status (redkey_status_condition). Ready, ConfigPending and Error describe the configuration lifecycle. Healthy and the other health conditions describe data-plane health as last recorded by Robin in the Redkey status; they are Unknown while an operation is in progress (reason Reconciling) or while the Redkey is scaled to zero (reason ScaledToZero).",
+      "description": "Number of Redkeys whose condition currently has each status (redkey_status_condition). Ready, ConfigPending and Error describe the configuration lifecycle. Healthy and the other health conditions describe data-plane health as last recorded by Robin in the Redkey status; they are Unknown while an operation is in progress (reason Reconciling) or while the Redkey is scaled to zero (reason ScaledToZero). Progressing says whether the operation being applied moves forward: it is True at rest and while it advances, False (reason NoProgress) when it has made no progress for a while, and Unknown (reason Reconciling) while Robin has not reported on it.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1271,7 +1339,90 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Current status and reason of every condition on every managed Redkey (redkey_status_condition, active series only). The meaning of False depends on the condition: Error=False and ConfigPending=False are expected, Healthy=False is not.",
+      "description": "Redkeys whose Progressing condition is currently False (redkey_status_condition, active series only), with its reason. NoProgress means that the configuration being applied has made no progress for longer than the Robin threshold (1 hour by default). The condition message says what the operation waits for, but it is not exported as a label: read it with kubectl get redkey <name> -n <namespace> -o yaml. Empty when every Redkey progresses or is at rest.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 16,
+        "y": 28
+      },
+      "id": 82,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": false,
+            "displayName": "Namespace"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (namespace, name, reason) (redkey_status_condition{condition=\"Progressing\", status=\"false\"} == 1)",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Not Progressing Redkeys",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true
+            },
+            "indexByName": {
+              "namespace": 0,
+              "name": 1,
+              "reason": 2
+            },
+            "renameByName": {
+              "namespace": "Namespace",
+              "name": "Name",
+              "reason": "Reason"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Current status and reason of every condition on every managed Redkey (redkey_status_condition, active series only). The meaning of False depends on the condition: Error=False and ConfigPending=False are expected, Healthy=False and Progressing=False are not. Progressing is True at rest and while the operation advances, and Unknown while Robin has not reported on an operation in progress (reason Reconciling).",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -1288,7 +1439,7 @@
       },
       "gridPos": {
         "h": 10,
-        "w": 24,
+        "w": 16,
         "x": 0,
         "y": 28
       },
