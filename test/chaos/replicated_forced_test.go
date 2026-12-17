@@ -246,7 +246,9 @@ func (fx *replicatedFixture) expectForcedWaits(upgrade, forced int) {
 			Expect(up.Status.ConfigPhase).NotTo(Equal(redkeyv1beta1.ConfigPhaseSuperseded),
 				"the forced config replaced an upgrade that had moved shards")
 			if up.Status.ConfigPhase == redkeyv1beta1.ConfigPhaseInProgress && fc != nil {
-				Expect(fc.Status.ConfigPhase).To(Equal(redkeyv1beta1.ConfigPhasePending),
+				// Robin sets Pending when it first reads a config, which it does between the steps of the upgrade: until
+				// then the phase of the new one is empty.
+				Expect(fc.Status.ConfigPhase).To(BeElementOf("", redkeyv1beta1.ConfigPhasePending),
 					"the forced config started while the upgrade was in progress")
 				waited++
 			}
