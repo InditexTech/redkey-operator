@@ -343,6 +343,9 @@ status:
     - type: Error
       status: "False"
       reason: ScaledToZero
+    - type: Progressing
+      status: "True"
+      reason: ScaledToZero
     - type: Healthy
       status: Unknown
       reason: ScaledToZero

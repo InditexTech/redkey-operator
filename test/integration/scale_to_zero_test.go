@@ -39,6 +39,7 @@ func expectScaledToZeroConditions(cluster *redisv1.Redkey) {
 		"Ready":         metav1.ConditionTrue,
 		"ConfigPending": metav1.ConditionFalse,
 		"Error":         metav1.ConditionFalse,
+		"Progressing":   metav1.ConditionTrue,
 	}
 	for _, condType := range healthConditionTypes {
 		expected[condType] = metav1.ConditionUnknown
@@ -55,7 +56,7 @@ func expectScaledToZeroConditions(cluster *redisv1.Redkey) {
 
 // conditionMetric returns the redkey_status_condition samples of a Redkey from the operator
 // registry, keyed by "condition/status/reason".
-func conditionMetric(namespace, name string) map[string]float64 {
+func conditionMetric(key types.NamespacedName) map[string]float64 {
 	families, err := crmetrics.Registry.Gather()
 	ExpectWithOffset(1, err).NotTo(HaveOccurred())
 	series := map[string]float64{}
@@ -68,7 +69,7 @@ func conditionMetric(namespace, name string) map[string]float64 {
 			for _, l := range m.GetLabel() {
 				labels[l.GetName()] = l.GetValue()
 			}
-			if labels["namespace"] == namespace && labels["name"] == name {
+			if labels["namespace"] == key.Namespace && labels["name"] == key.Name {
 				series[labels["condition"]+"/"+labels["status"]+"/"+labels["reason"]] = m.GetGauge().GetValue()
 			}
 		}
@@ -304,7 +305,7 @@ var _ = Describe("Scale to Zero Reconciliation", func() {
 			ready := meta.FindStatusCondition(cluster.Status.Conditions, "Ready")
 			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
 			Expect(ready.Reason).To(Equal("StatusAggregated"))
-			Expect(conditionMetric(namespace, clusterName)).To(HaveKeyWithValue("Ready/true/StatusAggregated", 1.0))
+			Expect(conditionMetric(namespacedName)).To(HaveKeyWithValue("Ready/true/StatusAggregated", 1.0))
 		})
 
 		It("should create Robin deployment when scaling from zero", func() {
@@ -387,9 +388,10 @@ var _ = Describe("Scale to Zero Reconciliation", func() {
 		It("should export the conditions without an active RedkeyConfig", func() {
 			Expect(listConfigs(ctx, clusterName, namespace)).To(BeEmpty())
 
-			series := conditionMetric(namespace, clusterName)
-			Expect(series).To(HaveLen((3 + len(healthConditionTypes)) * 3))
+			series := conditionMetric(namespacedName)
+			Expect(series).To(HaveLen((4 + len(healthConditionTypes)) * 3))
 			Expect(series).To(HaveKeyWithValue("Ready/true/ScaledToZero", 1.0))
+			Expect(series).To(HaveKeyWithValue("Progressing/true/ScaledToZero", 1.0))
 			Expect(series).To(HaveKeyWithValue("Healthy/unknown/ScaledToZero", 1.0))
 			Expect(series).To(HaveKeyWithValue("Healthy/false/ScaledToZero", 0.0))
 		})

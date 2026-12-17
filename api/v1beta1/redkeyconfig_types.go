@@ -96,6 +96,16 @@ const (
 	ConditionClusterCheckPassing = "ClusterCheckPassing" // redis-cli --cluster check reports no problems.
 )
 
+// Progressing condition written by Robin on the RedkeyConfig that it is applying, and mirrored by the Operator onto
+// the Redkey. Status=True means the operation moves; it is False, with reason NoProgress and a message that says
+// what it waits for, when the configuration has made no progress for a while, which Robin never abandons by itself
+// (redkey-robin#42).
+const (
+	ConditionProgressing = "Progressing"
+	ReasonProgressing    = "Progressing" // The configuration being applied makes progress.
+	ReasonNoProgress     = "NoProgress"  // The configuration being applied has made no progress for a while.
+)
+
 // RedkeyConfigSpec defines the desired state of RedkeyConfig.
 // This spec is immutable after creation — set by the operator, read-only for Robin.
 type RedkeyConfigSpec struct {

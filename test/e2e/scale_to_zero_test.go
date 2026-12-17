@@ -82,6 +82,7 @@ func waitForScaledToZeroConditions(ctx context.Context, clusterName, clusterNs s
 		"Ready":         metav1.ConditionTrue,
 		"ConfigPending": metav1.ConditionFalse,
 		"Error":         metav1.ConditionFalse,
+		"Progressing":   metav1.ConditionTrue,
 	}
 	for _, condType := range healthConditionTypes {
 		expected[condType] = metav1.ConditionUnknown

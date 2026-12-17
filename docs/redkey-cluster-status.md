@@ -150,8 +150,8 @@ Their reason tells where the value comes from:
 | Reason | Meaning |
 |--------|---------|
 | `StatusAggregated` | Mirrored from the active `RedkeyConfig` (normal operation, including a scale to zero still pending, in progress or failing) |
-| `ScaledToZero` | The scale to zero has completed: `Ready=True`, `ConfigPending=False`, `Error=False`, and every health condition `Unknown` |
-| `ScalingFromZero` | A scale-up from zero has been observed and its `RedkeyConfig` is not aggregated yet: `Ready=False`, `ConfigPending=True`, `Error=False`, health `Unknown/Reconciling` |
+| `ScaledToZero` | The scale to zero has completed: `Ready=True`, `ConfigPending=False`, `Error=False`, `Progressing=True`, and every health condition `Unknown` |
+| `ScalingFromZero` | A scale-up from zero has been observed and its `RedkeyConfig` is not aggregated yet: `Ready=False`, `ConfigPending=True`, `Error=False`, `Progressing=True`, health `Unknown/Reconciling` |
 
 `Ready=True` with reason `ScaledToZero` is the only reliable signal that a Redkey is intentionally
 stopped. `spec.primaries: 0` only expresses the desired state, and `ScaledToZero` is replaced by
@@ -161,6 +161,24 @@ new desired state.
 Every condition written by the Operator carries `observedGeneration`: the `metadata.generation` the
 Operator had observed when writing it. It tells which spec a condition refers to, not that this spec
 has been applied; completion is expressed by `Ready=True`.
+
+### Progressing condition
+
+`Progressing` tells whether the configuration that Robin is applying moves forward. Robin writes it on the
+`RedkeyConfig` it is applying and the Operator mirrors it onto the `Redkey`. It does not affect `Phase`.
+
+| Status | Reason | Meaning |
+|--------|--------|---------|
+| `True` | `Progressing` | The configuration being applied makes progress |
+| `False` | `NoProgress` | The configuration being applied has made no progress for a while; the `message` says what it waits for. Robin does not abandon the operation, so this is a signal to act on, for instance by correcting the spec, not a failure |
+| `True` | `Idle` | No configuration is being applied, so there is nothing that can fail to progress |
+| `Unknown` | `Reconciling` | A configuration is being applied and Robin has not reported on it yet (an older Robin, or an operation that has just started) |
+
+Unlike the health conditions, which are mirrored only once the configuration is settled, `Progressing` is
+mirrored from the configuration that is `InProgress`: that is exactly when it can be `False`. When no
+configuration is in progress, including when the last one ended with `NoProgress`, it is `True/Idle`. A scale
+to zero that has completed, and a scale-up from zero that has been observed but not aggregated yet, report it
+as `True` with their own reason.
 
 All conditions are also exported as the `redkey_status_condition` metric, see
 [Status condition metric](observability.md#status-condition-metric).

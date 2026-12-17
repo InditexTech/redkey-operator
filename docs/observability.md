@@ -357,7 +357,7 @@ redkey_status_condition{namespace="example",name="cache",condition="Healthy",sta
 - When a condition changes status or reason, or disappears, its previous series are removed; when the
   operator observes the deletion of a Redkey, all its series are removed. After an operator restart
   the series are rebuilt as each Redkey is reconciled.
-- Cardinality: three series per condition (ten conditions today) per Redkey and per operator scrape
+- Cardinality: three series per condition (eleven conditions today) per Redkey and per operator scrape
   target, plus historical series each time a reason changes.
 
 The conditions and their reasons are described in
@@ -367,6 +367,8 @@ health conditions describe **data-plane health** as last recorded by Robin. Heal
 `Unknown` with reason `Reconciling` while an operation is in progress, and `Unknown` with reason
 `ScaledToZero` once a Redkey has been scaled to zero: health checks are not applicable to an
 intentionally stopped cluster, and it does not indicate a failed shutdown.
+[`Progressing`](redkey-cluster-status.md#progressing-condition) says whether the configuration being applied
+moves forward: it is `False` with reason `NoProgress` when it has made no progress for a while.
 
 #### Identifying stopped Redkeys
 
@@ -407,6 +409,7 @@ been applied.
 - Stopped Redkeys: `count(max by (namespace, name) (redkey_status_condition{condition="Ready", status="true", reason="ScaledToZero"} == 1))`
 - Condition status distribution: `sum by (condition, status) (max by (namespace, name, condition, status) (redkey_status_condition == 1))`
 - Unhealthy Redkeys (select the active series): `max by (namespace, name) (redkey_status_condition{condition="Healthy", status="false"} == 1)`
+- Operations that do not finish: `max by (namespace, name, reason) (redkey_status_condition{condition="Progressing", status="false", reason="NoProgress"} == 1)`
 - Health unknown for an unexpected reason: `max by (namespace, name, reason) (redkey_status_condition{condition="Healthy", status="unknown", reason!="ScaledToZero"} == 1)`
 
 Alerts on "health is not True" must account for intentional shutdowns: use `status="false"` with

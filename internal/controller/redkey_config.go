@@ -241,6 +241,8 @@ const (
 	reasonScalingFromZero = "ScalingFromZero"
 	// reasonReconciling: health is unknown because no settled health report is available.
 	reasonReconciling = "Reconciling"
+	// reasonIdle: no configuration is being applied, so there is nothing that can fail to progress.
+	reasonIdle = "Idle"
 )
 
 const scaledToZeroHealthMessage = "Data-plane health checks are not applicable while the Redkey is scaled to zero"
@@ -275,8 +277,33 @@ func aggregateConditions(existingConditions []metav1.Condition, highestConfig *r
 	setCondition(&conditions, conditionError, conditionStatus(hasConfigError(highestConfig)), reasonStatusAggregated, generation)
 
 	aggregateHealthConditions(&conditions, highestConfig, generation)
+	aggregateProgressingCondition(&conditions, highestConfig, generation)
 
 	return conditions
+}
+
+// aggregateProgressingCondition mirrors Robin's Progressing condition from the config that is being applied onto the
+// cluster. It cannot follow the rule of the health conditions, which are mirrored only once the config is applied and
+// are Unknown while it is not: Progressing matters exactly while the config is not settled, when Robin says whether
+// it moves or has made no progress for a while (redkey-robin#42). A config that is not in progress has nothing that
+// can be stuck (Pending has not started and Applied and Superseded are over), so the condition is True with reason
+// Idle; an operation that Robin has not reported on (an older Robin, or one that has just started it) is Unknown.
+func aggregateProgressingCondition(conditions *[]metav1.Condition, activeConfig *redisv1.RedkeyConfig, generation int64) {
+	cond := metav1.Condition{
+		Type:               redisv1.ConditionProgressing,
+		Status:             metav1.ConditionTrue,
+		Reason:             reasonIdle,
+		Message:            "No configuration is being applied",
+		ObservedGeneration: generation,
+	}
+	if activeConfig.Status.ConfigPhase == redisv1.ConfigPhaseInProgress {
+		if src := meta.FindStatusCondition(activeConfig.Status.Conditions, redisv1.ConditionProgressing); src != nil {
+			cond.Status, cond.Reason, cond.Message = src.Status, src.Reason, src.Message
+		} else {
+			cond.Status, cond.Reason, cond.Message = metav1.ConditionUnknown, reasonReconciling, ""
+		}
+	}
+	meta.SetStatusCondition(conditions, cond)
 }
 
 // healthConditionTypes are the live data-plane health conditions Robin writes on the config from the
