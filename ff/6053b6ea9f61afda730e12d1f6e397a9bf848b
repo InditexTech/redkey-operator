@@ -1,0 +1,23 @@
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_913eae4203f6f8 490-499
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_d51fd0181b460e 50
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_f470d4b79d8eeb 1084-1086,1094-1096
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "ff6053b6ea9f61afda730e12d1f6e397a9bf848b",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
