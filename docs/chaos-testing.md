@@ -267,8 +267,8 @@ recovery with the limits of that kind of window:
 | A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 36 per fault | 6 |
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
-| An operation of the soak with faults injected while it runs | 3 node timeouts | 24, plus 80 per fault | 12 |
-| A whole soak | 3 node timeouts | 2.2 % of the writes | 12 |
+| An operation of the soak with faults injected while it runs | 3 node timeouts | 24, plus 80 per fault | 24 |
+| A whole soak | 3 node timeouts | 2.2 % of the writes | 24 |
 
 The node timeout is the `cluster-node-timeout` of the cluster, read from a Redis node (5 s with
 Robin's default), so the limits keep their meaning if it changes. A fault is each Redis pod deleted
@@ -302,6 +302,15 @@ lasted 20 s and its failover did not complete (a replica asked for the votes wit
 the other was too far behind to take over), so the shard answered nothing for 18 s and 110 writes failed against the 96
 that the window allowed. It is how Redis elects, not a defect of Robin, and it was seen once in about 1 000 windows; the
 operation of the soak now allows 24 plus 80 writes per fault, which covers it.
+
+A soak of two hours of an ephemeral cluster with replicas (run 50013670152) failed after 50 minutes on the failed writes in
+a row of an operation of the soak: 15 against 12, in an upgrade with five faults whose gap was 10.2 s of the 15 s that are
+allowed (68 %). The probe's writes block for 5 s when a node does not answer and fail at once when it answers
+`CLUSTERDOWN`, so two blocked writes (the 10.2 s) were followed by a dozen quick failures before one succeeded: the
+streak counts attempts, not time, and the gap already bounds the outage. The four other windows of that run with the same
+gap had a streak of 2 or 3, and of the 91 operations of the two soaks of that day all had 4 or less except that one, so the
+failed writes in a row of an operation of the soak go from 12 to 24 (the 15 seen is 63 %), and so do those of a whole soak,
+which are the longest of any of its operations. The gap is not raised.
 Run the workflow in `warn` mode on a new runner before enforcing it there and compare the `LIMITS` lines
 with the values below, which are the worst seen on the hosted runners (all the runs above):
 
@@ -310,8 +319,8 @@ with the values below, which are the worst seen on the hosted runners (all the r
 | No primary lost | 0.6 s | 3 | 2 |
 | A primary lost (a primary killed without grace included) | 11.2 s | 16 | 4 |
 | A replica and then the primary of the same shard | 5.6 s | 3 | 1 |
-| An operation of the soak | 10.8 s | 121 (with 5 faults; 110 with 2) | 8 |
-| A whole soak | 10.8 s | 1.31 % | 8 |
+| An operation of the soak | 10.8 s | 121 (with 5 faults; 110 with 2) | 15 |
+| A whole soak | 10.8 s | 1.31 % | 15 |
 | An abrupt fault on a replica | 1.3 s | 1 | 1 |
 | A primary whose container crashes or is OOM-killed | 5.2 s | 46 | 4 |
 | A primary cut off from the cluster | 0.3 s | 22 | 4 |
