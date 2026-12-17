@@ -931,8 +931,16 @@ runs, add or remove the `smoke` label of a spec (`smokeIf` does it for a spec ge
 
 ### Reading the result
 
+The summary of the `Plan` job says what the run is going to do: the seed, the Robin commit, the level, the
+label and the filter, the specs of each group with what depends on the inputs (`soak: 2 specs, 1h each`,
+`replicas: 5 specs, 256 MiB per primary`), and a *Configuration* section with the mode and factor of the limits
+(`client-limits`, `limits-factor`: the client limits and the bounds of the recoveries), the soak duration
+when a soak group runs and the data per primary when a group has bigdata specs. A value that was left empty is
+shown with what the specs do then (`enforce`, 1, 20m, 256 MiB).
+
 The summary of each job lists the Ginkgo result (`Ran N of M Specs`, the failed specs), the
-operator and Robin commits, the seed, the client limit warnings and, in the drain job, the outcome of
+operator and Robin commits, the seed, the limits, the soak duration in the soak jobs, the data per primary in the
+jobs that run bigdata specs, the client limit warnings and, in the drain job, the outcome of
 each second eviction. A collapsed section, *Client limits and recoveries per kind of window*, has the
 tables of [Calibrating from the logs](#calibrating-from-the-logs) for that job, so a run that passes
 leaves its data without anyone downloading its log; to put several jobs together, give their logs to
