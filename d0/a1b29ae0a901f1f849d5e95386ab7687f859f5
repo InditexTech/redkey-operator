@@ -1,0 +1,63 @@
+docs/architecture.md
+  s_00d6d1a4b466b8::t_403312f8bdef97 133
+  s_00d6d1a4b466b8::t_66e36ed9deb9db 167
+internal/controller/redkey_config_test.go
+  s_00d6d1a4b466b8::t_329b3c663b66fe 833-843,845-921
+  s_00d6d1a4b466b8::t_d8fdcb6d4290b6 844
+test/integration/config_status_test.go
+  s_00d6d1a4b466b8::t_e56b83c15a7bee 308-309
+  s_00d6d1a4b466b8::t_070179cb75d4b2 264-293,295-307,310-311
+  s_00d6d1a4b466b8::t_2b51f3c0d92d1e 294
+  s_00d6d1a4b466b8::t_23064f8ac8c1f3 12
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_7af8b40a2c8112 35
+internal/controller/redkey_config.go
+  s_00d6d1a4b466b8::t_2d2572f6c362a0 280,285-306
+  s_00d6d1a4b466b8::t_75a85c32c705cb 244-245
+  s_00d6d1a4b466b8::t_d4f31be4d8df97 307-308
+api/v1beta1/redkeyconfig_types.go
+  s_00d6d1a4b466b8::t_ee1fdbf8194955 99-108
+internal/controller/metrics_test.go
+  s_00d6d1a4b466b8::t_69b7894e32d3c2 70-91
+  s_00d6d1a4b466b8::t_3de010f7ac90cc 150-151,153
+test/e2e/scale_to_zero_test.go
+  s_00d6d1a4b466b8::t_19f5177425eba1 85
+docs/observability.md
+  s_00d6d1a4b466b8::t_cd9e6debfca578 412
+  s_00d6d1a4b466b8::t_7adab263e52725 370-371
+  s_00d6d1a4b466b8::t_f4ada00b76dd0e 360
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_f700a193c595d1 153-154
+  s_00d6d1a4b466b8::t_9e4b78288ec6eb 165-182
+docs/operator-guide/scaling.md
+  s_00d6d1a4b466b8::t_0585d57d4fb8a9 346-348
+internal/controller/redkey_scale_zero.go
+  s_00d6d1a4b466b8::t_941378ff6862ca 213
+  s_00d6d1a4b466b8::t_67891a6c092639 244
+internal/controller/redkey_scale_zero_test.go
+  s_00d6d1a4b466b8::t_6ab203e915b5d2 57
+  s_00d6d1a4b466b8::t_08153c415eab01 376
+test/integration/scale_to_zero_test.go
+  s_00d6d1a4b466b8::t_f844b10a600760 59
+  s_00d6d1a4b466b8::t_15c4fa88eb5e87 42
+  s_00d6d1a4b466b8::t_6cdb252b1f8192 392,394
+  s_00d6d1a4b466b8::t_0675c6ef73f16c 308
+  s_00d6d1a4b466b8::t_e9a97e21ddebfd 391
+  s_00d6d1a4b466b8::t_9d8e1bec413977 72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "d0a1b29ae0a901f1f849d5e95386ab7687f859f5",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
