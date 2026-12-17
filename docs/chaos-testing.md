@@ -487,16 +487,16 @@ own (`soak-noreplicas`).
   `Ready` and `Healthy`, the roles and the slot ranges, every control key and a client write and
   read), and the client limits below.
 - **At the end:** every write that the client probe saw acknowledged is still in the cluster
-  (`ACKED: N writes acknowledged, 0 missing, 0 of them acknowledged during an upgrade` in the output). A
-  persistent cluster must not lose data when a pod is lost: the pod comes back on its volume.
-- **Except during an upgrade.** The reserve pod of a Rolling N+1 is a replica of the shard that it
-  receives, and Redis promotes a replica by itself when its primary is isolated or killed. The writes
-  that the primary acknowledged in the meantime (up to a `cluster-node-timeout` for a partition) are
-  lost, as with any asynchronous replica. The writes that are lost and were acknowledged between the
-  start of an upgrade and its recovery are not required: the output lists them as `ACKED lost during an
-  upgrade, not required`, with when they were acknowledged and the slots they belong to, which are those
-  of one primary. A write lost outside an upgrade fails the spec, and the message lists all of them the
-  same way.
+  (`ACKED: N writes acknowledged, 0 missing` in the output), in an upgrade too. A persistent cluster
+  must not lose data when a pod is lost: the pod comes back on its volume.
+- **The reserve pod of an upgrade.** It is a replica of the shard that it receives, and Redis promotes
+  a replica by itself when its primary is isolated or killed: the primary then drops the writes that it
+  acknowledged in the meantime (up to a `cluster-node-timeout` for a partition), as with any asynchronous
+  replica. Robin keeps the reserve from doing so in a persistent cluster without replicas
+  (`cluster-replica-no-failover`, redkey-robin#130), so that the requirement above holds during the
+  upgrade and the spec needs a Robin that includes it; with an older one the spec fails on those writes
+  (redkey-operator#177 found it). When the spec fails, the message lists every lost write grouped by
+  when it was acknowledged and the slots it belongs to, which are those of one primary.
 - **`appendfsync always`.** Without replicas the AOF is the only copy of a shard, and a slot migration
   leaves the keys it moves only in the AOF of the node that received them. With `everysec` a node killed
   within a second of receiving them loses keys that their previous owner had already deleted, which is
