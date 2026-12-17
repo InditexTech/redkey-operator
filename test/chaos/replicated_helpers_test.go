@@ -727,12 +727,44 @@ func (fx *replicatedFixture) randomFaultKind(rng *rand.Rand) int {
 }
 
 // planSoakFault draws a fault for the soak from the topology, one that fits the cluster: a cluster without
-// replicas can only lose primaries.
+// replicas can only lose primaries. A crash or an OOM kill of a pod whose container restarted recently becomes a
+// kill without grace (see avoidRestartBackoff).
 func (fx *replicatedFixture) planSoakFault(rng *rand.Rand, t *e2e.Topology) faultPlan {
 	if fx.replicas == 0 {
 		return fx.planFaultNoReplicas(rng, t)
 	}
-	return planFault(rng, t, fx.randomFaultKind(rng))
+	plan := planFault(rng, t, fx.randomFaultKind(rng))
+	if len(plan.victims) != 1 {
+		return plan
+	}
+	kind := fx.avoidRestartBackoff(plan.abrupt, plan.victims[0])
+	victim, ok := t.Pod(plan.victims[0])
+	if kind == plan.abrupt || !ok {
+		return plan
+	}
+	return abruptPlan(kind, victim, victim.Pod, victim.Myself.IsPrimary())
+}
+
+// avoidRestartBackoff returns kind, unless it restarts the Redis container of the pod in place (a crash or an OOM
+// kill) and that container restarted less than framework.RestartBackoffReset ago: then it returns a kill without
+// grace. The kubelet doubles the delay of every restart of a container, from 10 s to 5 min, and forgets it after ten
+// minutes without a crash (redkey-operator#199). A persistent primary that was crashed four times in a few minutes
+// takes more than a minute to be back, and so does the outage of a primary without replicas: it is the history of the
+// pod, not what the system under test does. A kill recreates the pod, which starts with no back-off.
+func (fx *replicatedFixture) avoidRestartBackoff(kind framework.AbruptKind, pod string) framework.AbruptKind {
+	if kind != framework.AbruptCrash && kind != framework.AbruptOOM {
+		return kind
+	}
+	st, err := framework.RedisContainerStatus(ctx, k8sClientset, fx.ns(), pod)
+	if err != nil {
+		return kind
+	}
+	avoided := framework.AvoidRestartBackoff(kind, st, time.Now())
+	if avoided != kind {
+		GinkgoWriter.Printf("SOAK: the Redis container of %s restarted less than %s ago and the kubelet delays its next "+
+			"restart, so %s becomes a kill without grace\n", pod, framework.RestartBackoffReset, abruptName(kind))
+	}
+	return avoided
 }
 
 // planFaultNoReplicas plans a fault on a cluster without replicas, which only has primaries to lose:
@@ -772,6 +804,7 @@ func (fx *replicatedFixture) drawFaultNoReplicas(rng *rand.Rand, victim e2e.Redi
 	if kind == framework.AbruptPartition && !fx.partitionPossible() {
 		kind = framework.AbruptKill
 	}
+	kind = fx.avoidRestartBackoff(kind, victim.Pod)
 	plan := abruptPlan(kind, victim, "", true)
 	switch kind {
 	case framework.AbruptCrash, framework.AbruptOOM:

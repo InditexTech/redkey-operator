@@ -495,6 +495,18 @@ the soak never deletes the last valid copy of a shard: a pod is lost, the shard 
 then can another pod be lost. Faults on different shards can overlap. A round in progress always
 finishes, so the spec can run past the duration, and it fails if it injected fewer than two faults.
 
+**A crash or an OOM kill is not repeated on the same container within ten minutes.** The kubelet restarts a
+container in place with a delay that doubles at every restart, from 10 s to 5 min, and forgets it after ten minutes
+without a crash. Crashing the same persistent pod again and again, which a random draw does (a pod that restarted in
+place is the same pod, with the same container), makes each recovery slower, and has nothing to do with what the system
+under test does: on Kind, six crashes of one persistent primary in a row took 12.6 s, 22.9 s, 33.4 s, 1 min 4.8 s,
+1 min 34 s and 2 min 55 s to be Ready, and in the soak of a persistent cluster without replicas of a full run on a
+hosted runner the crashes and OOM kills of `redis-cluster-1` went from 15 s to 29 s, 45 s and 62 s, with 293 writes
+failed against a limit of 292 (#199). When the draw picks a crash or an OOM kill of a pod whose Redis container
+restarted less than ten minutes ago (`framework.AvoidRestartBackoff`), the soak injects a kill without grace instead,
+which recreates the pod, and logs `SOAK: the Redis container of ... becomes a kill without grace`. The limits do not
+change.
+
 #### Soak without replicas (`Label: chaos, soak, persistent`)
 
 The same kind of run for a **persistent cluster without replicas** (3 primaries, `replicasPerPrimary: 0`,

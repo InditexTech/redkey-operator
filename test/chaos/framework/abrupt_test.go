@@ -17,6 +17,80 @@ import (
 	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
 )
 
+func TestRestartBackoffActive(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	running := func(restarts int32, startedAgo time.Duration) *corev1.ContainerStatus {
+		return &corev1.ContainerStatus{
+			RestartCount: restarts,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{
+				StartedAt: metav1.NewTime(now.Add(-startedAgo)),
+			}},
+		}
+	}
+
+	waiting := &corev1.ContainerStatus{RestartCount: 2, State: corev1.ContainerState{
+		Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+	}}
+	terminated := &corev1.ContainerStatus{RestartCount: 1, State: corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{ExitCode: 139},
+	}}
+
+	for name, tc := range map[string]struct {
+		status *corev1.ContainerStatus
+		want   bool
+	}{
+		"no status":                 {nil, false},
+		"never restarted":           {running(0, 3*time.Hour), false},
+		"restarted two minutes ago": {running(1, 2*time.Minute), true},
+		"restarted four times in the last minutes":     {running(4, time.Minute), true},
+		"restarted just under the reset":               {running(2, RestartBackoffReset-time.Second), true},
+		"restarted eleven minutes ago":                 {running(3, 11*time.Minute), false},
+		"restarted a long time ago":                    {running(7, 5*time.Hour), false},
+		"being restarted now: waiting for the kubelet": {waiting, true},
+		"terminated and not restarted yet":             {terminated, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := RestartBackoffActive(tc.status, RestartBackoffReset, now); got != tc.want {
+				t.Errorf("RestartBackoffActive = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAvoidRestartBackoff(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	restarted := func(startedAgo time.Duration) *corev1.ContainerStatus {
+		return &corev1.ContainerStatus{RestartCount: 2, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{
+			StartedAt: metav1.NewTime(now.Add(-startedAgo)),
+		}}}
+	}
+	never := &corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{
+		StartedAt: metav1.NewTime(now.Add(-time.Hour)),
+	}}}
+
+	for name, tc := range map[string]struct {
+		kind   AbruptKind
+		status *corev1.ContainerStatus
+		want   AbruptKind
+	}{
+		"a crash of a container that never restarted":             {AbruptCrash, never, AbruptCrash},
+		"an OOM kill of a container that never restarted":         {AbruptOOM, never, AbruptOOM},
+		"a crash of a container restarted two minutes ago":        {AbruptCrash, restarted(2 * time.Minute), AbruptKill},
+		"an OOM kill of a container restarted two minutes ago":    {AbruptOOM, restarted(2 * time.Minute), AbruptKill},
+		"a crash of a container restarted eleven minutes ago":     {AbruptCrash, restarted(11 * time.Minute), AbruptCrash},
+		"a kill does not depend on the container":                 {AbruptKill, restarted(time.Minute), AbruptKill},
+		"a partition does not depend on the container":            {AbruptPartition, restarted(time.Minute), AbruptPartition},
+		"a graceful fault does not depend on the container":       {"", restarted(time.Minute), ""},
+		"without the status of the container nothing is replaced": {AbruptCrash, nil, AbruptCrash},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := AvoidRestartBackoff(tc.kind, tc.status, now); got != tc.want {
+				t.Errorf("AvoidRestartBackoff(%q) = %q, want %q", tc.kind, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPartitionScript(t *testing.T) {
 	script, err := partitionScript([]string{"10.244.0.5", "10.244.0.6"}, 20*time.Second)
 	if err != nil {
