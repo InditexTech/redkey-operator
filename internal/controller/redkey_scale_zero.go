@@ -210,6 +210,7 @@ func (r *RedkeyReconciler) updateStatusScaledToZero(ctx context.Context, cluster
 	setCondition(&conditions, conditionReady, metav1.ConditionTrue, reasonScaledToZero, generation)
 	setCondition(&conditions, conditionConfigPending, metav1.ConditionFalse, reasonScaledToZero, generation)
 	setCondition(&conditions, conditionError, metav1.ConditionFalse, reasonScaledToZero, generation)
+	setCondition(&conditions, redisv1.ConditionProgressing, metav1.ConditionTrue, reasonScaledToZero, generation)
 	setHealthConditionsUnknown(&conditions, reasonScaledToZero, scaledToZeroHealthMessage, generation)
 	cluster.Status.Conditions = conditions
 
@@ -240,6 +241,7 @@ func (r *RedkeyReconciler) updateStatusScalingFromZero(ctx context.Context, clus
 	setCondition(&conditions, conditionReady, metav1.ConditionFalse, reasonScalingFromZero, generation)
 	setCondition(&conditions, conditionConfigPending, metav1.ConditionTrue, reasonScalingFromZero, generation)
 	setCondition(&conditions, conditionError, metav1.ConditionFalse, reasonScalingFromZero, generation)
+	setCondition(&conditions, redisv1.ConditionProgressing, metav1.ConditionTrue, reasonScalingFromZero, generation)
 	setHealthConditionsUnknown(&conditions, reasonReconciling, "", generation)
 	cluster.Status.Conditions = conditions
 	cluster.Status.Phase = computePhaseFromConditions(conditions)

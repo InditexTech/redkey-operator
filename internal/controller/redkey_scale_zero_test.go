@@ -54,6 +54,7 @@ func assertScaledToZeroConditions(t *testing.T, cluster *redisv1.Redkey) {
 		"Ready":         metav1.ConditionTrue,
 		"ConfigPending": metav1.ConditionFalse,
 		"Error":         metav1.ConditionFalse,
+		"Progressing":   metav1.ConditionTrue,
 	}
 	for _, condType := range healthConditionTypes {
 		expected[condType] = metav1.ConditionUnknown
@@ -372,6 +373,7 @@ func TestReconcile_ScaleUpFromZeroReplacesScaledToZeroConditions(t *testing.T) {
 				"Ready":         metav1.ConditionFalse,
 				"ConfigPending": metav1.ConditionTrue,
 				"Error":         metav1.ConditionFalse,
+				"Progressing":   metav1.ConditionTrue,
 			} {
 				cond := meta.FindStatusCondition(updated.Status.Conditions, condType)
 				require.NotNil(t, cond, condType)

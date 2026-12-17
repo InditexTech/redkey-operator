@@ -67,6 +67,28 @@ func TestConditionCollector_ExportsStateSetPerCondition(t *testing.T) {
 	}, gatherConditions(t, c, key))
 }
 
+func TestConditionCollector_ExportsProgressingWithItsReasons(t *testing.T) {
+	c := newConditionCollector()
+	key := types.NamespacedName{Namespace: "example", Name: "cache"}
+
+	c.set(key, []metav1.Condition{
+		{Type: redisv1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: redisv1.ReasonNoProgress, Message: "not exported"},
+	})
+	assert.Equal(t, map[string]float64{
+		"Progressing/true/NoProgress":    0,
+		"Progressing/false/NoProgress":   1,
+		"Progressing/unknown/NoProgress": 0,
+	}, gatherConditions(t, c, key))
+
+	// The operation ends: the series of the reason NoProgress are replaced, not left behind.
+	c.set(key, []metav1.Condition{{Type: redisv1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: "Idle"}})
+	assert.Equal(t, map[string]float64{
+		"Progressing/true/Idle":    1,
+		"Progressing/false/Idle":   0,
+		"Progressing/unknown/Idle": 0,
+	}, gatherConditions(t, c, key))
+}
+
 func TestConditionCollector_ReplacesAndForgetsSeries(t *testing.T) {
 	c := newConditionCollector()
 	key := types.NamespacedName{Namespace: "example", Name: "cache"}
@@ -125,9 +147,10 @@ func TestReconcile_RebuildsConditionMetricsWithoutActiveConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	series := gatherConditions(t, redkeyStatusConditions, key)
-	// Three lifecycle conditions and every health condition, each as a state set of three series.
-	assert.Len(t, series, (3+len(healthConditionTypes))*3)
+	// Four lifecycle conditions and every health condition, each as a state set of three series.
+	assert.Len(t, series, (4+len(healthConditionTypes))*3)
 	assert.Equal(t, 1.0, series["Ready/true/ScaledToZero"])
+	assert.Equal(t, 1.0, series["Progressing/true/ScaledToZero"])
 	assert.Equal(t, 1.0, series["Healthy/unknown/ScaledToZero"])
 	assert.Equal(t, 0.0, series["Healthy/false/ScaledToZero"])
 }

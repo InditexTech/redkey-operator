@@ -830,6 +830,95 @@ func TestAggregateConditions_HealthConditions_UnknownWhileReconciling(t *testing
 	}
 }
 
+func TestAggregateConditions_Progressing(t *testing.T) {
+	noProgress := metav1.Condition{
+		Type:    redisv1.ConditionProgressing,
+		Status:  metav1.ConditionFalse,
+		Reason:  redisv1.ReasonNoProgress,
+		Message: "waiting for pod redis-cluster-3 to be Ready for 10m",
+	}
+	moving := metav1.Condition{Type: redisv1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: redisv1.ReasonProgressing}
+
+	tests := []struct {
+		name      string
+		phase     string
+		reported  []metav1.Condition
+		wantState metav1.ConditionStatus
+		want      string
+		wantMsg   string
+	}{
+		{
+			name:      "in progress without progress is mirrored with its message",
+			phase:     redisv1.ConfigPhaseInProgress,
+			reported:  []metav1.Condition{noProgress},
+			wantState: metav1.ConditionFalse,
+			want:      redisv1.ReasonNoProgress,
+			wantMsg:   noProgress.Message,
+		},
+		{
+			name:      "in progress with progress is mirrored",
+			phase:     redisv1.ConfigPhaseInProgress,
+			reported:  []metav1.Condition{moving},
+			wantState: metav1.ConditionTrue,
+			want:      redisv1.ReasonProgressing,
+		},
+		{
+			name:      "in progress that Robin has not reported on is Unknown",
+			phase:     redisv1.ConfigPhaseInProgress,
+			wantState: metav1.ConditionUnknown,
+			want:      "Reconciling",
+		},
+		{
+			name:      "applied is Idle even if the last report was NoProgress",
+			phase:     redisv1.ConfigPhaseApplied,
+			reported:  []metav1.Condition{noProgress},
+			wantState: metav1.ConditionTrue,
+			want:      "Idle",
+			wantMsg:   "No configuration is being applied",
+		},
+		{
+			name:      "pending is Idle",
+			phase:     redisv1.ConfigPhasePending,
+			reported:  []metav1.Condition{noProgress},
+			wantState: metav1.ConditionTrue,
+			want:      "Idle",
+			wantMsg:   "No configuration is being applied",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &redisv1.RedkeyConfig{Status: redisv1.RedkeyConfigStatus{ConfigPhase: tc.phase, Conditions: tc.reported}}
+
+			aggregated := aggregateConditions(nil, config, 4)
+
+			got := meta.FindStatusCondition(aggregated, redisv1.ConditionProgressing)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.wantState, got.Status)
+			assert.Equal(t, tc.want, got.Reason)
+			assert.Equal(t, tc.wantMsg, got.Message)
+			assert.Equal(t, int64(4), got.ObservedGeneration)
+		})
+	}
+}
+
+func TestAggregateConditions_Progressing_ClearedWhenTheConfigSettles(t *testing.T) {
+	stuck := &redisv1.RedkeyConfig{Status: redisv1.RedkeyConfigStatus{
+		ConfigPhase: redisv1.ConfigPhaseInProgress,
+		Conditions: []metav1.Condition{
+			{Type: redisv1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: redisv1.ReasonNoProgress, Message: "stuck"},
+		},
+	}}
+	conditions := aggregateConditions(nil, stuck, 1)
+	require.Equal(t, metav1.ConditionFalse, meta.FindStatusCondition(conditions, redisv1.ConditionProgressing).Status)
+
+	stuck.Status.ConfigPhase = redisv1.ConfigPhaseApplied
+	conditions = aggregateConditions(conditions, stuck, 1)
+
+	got := meta.FindStatusCondition(conditions, redisv1.ConditionProgressing)
+	assert.Equal(t, metav1.ConditionTrue, got.Status)
+	assert.Equal(t, "Idle", got.Reason)
+}
+
 func TestComputePhaseFromConditions(t *testing.T) {
 	tests := []struct {
 		name       string

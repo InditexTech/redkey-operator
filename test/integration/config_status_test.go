@@ -9,6 +9,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -258,6 +259,54 @@ var _ = Describe("Aggregate Status", func() {
 			pendingCond := findCondition(updated.Status.Conditions, "ConfigPending")
 			Expect(pendingCond).NotTo(BeNil())
 			Expect(pendingCond.Status).To(Equal(metav1.ConditionFalse))
+		})
+
+		It("should mirror Progressing from the config in progress and report Idle once it settles", func() {
+			const clusterName = "status-progressing"
+			namespacedName := types.NamespacedName{Name: clusterName, Namespace: namespace}
+
+			cluster := newTestCluster(clusterName, namespace)
+			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+			defer deleteCluster(ctx, clusterName, namespace)
+
+			reconcileCluster(ctx, namespacedName)
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			configs[0].Status.ConfigPhase = redisv1.ConfigPhaseInProgress
+			configs[0].Status.Status = redisv1.ClusterStatusScalingUp
+			meta.SetStatusCondition(&configs[0].Status.Conditions, metav1.Condition{
+				Type:    redisv1.ConditionProgressing,
+				Status:  metav1.ConditionFalse,
+				Reason:  redisv1.ReasonNoProgress,
+				Message: "waiting for pod redis-cluster-3 to be Ready",
+			})
+			updateConfigStatus(ctx, &configs[0])
+
+			reconcileCluster(ctx, namespacedName)
+
+			var updated redisv1.Redkey
+			Expect(k8sClient.Get(ctx, namespacedName, &updated)).To(Succeed())
+			stuck := findCondition(updated.Status.Conditions, redisv1.ConditionProgressing)
+			Expect(stuck).NotTo(BeNil())
+			Expect(stuck.Status).To(Equal(metav1.ConditionFalse))
+			Expect(stuck.Reason).To(Equal(redisv1.ReasonNoProgress))
+			Expect(stuck.Message).To(Equal("waiting for pod redis-cluster-3 to be Ready"))
+			Expect(conditionMetric(namespacedName)).To(HaveKeyWithValue("Progressing/false/NoProgress", 1.0))
+
+			configs = listConfigs(ctx, clusterName, namespace)
+			configs[0].Status.ConfigPhase = redisv1.ConfigPhaseApplied
+			configs[0].Status.Status = redisv1.ClusterStatusReady
+			updateConfigStatus(ctx, &configs[0])
+
+			reconcileCluster(ctx, namespacedName)
+
+			Expect(k8sClient.Get(ctx, namespacedName, &updated)).To(Succeed())
+			idle := findCondition(updated.Status.Conditions, redisv1.ConditionProgressing)
+			Expect(idle).NotTo(BeNil())
+			Expect(idle.Status).To(Equal(metav1.ConditionTrue))
+			Expect(idle.Reason).To(Equal("Idle"))
+			Expect(conditionMetric(namespacedName)).To(HaveKeyWithValue("Progressing/true/Idle", 1.0))
+			Expect(conditionMetric(namespacedName)).NotTo(HaveKey("Progressing/false/NoProgress"))
 		})
 
 		It("should set Error=False when terminal without error", func() {
