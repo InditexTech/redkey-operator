@@ -152,6 +152,7 @@ var _ = Describe("Configuration Creation", func() {
 			intervalSec := 30
 			intervalOnErrorSec := 12
 			intervalOnWaitSec := 10
+			noProgressThresholdSec := 7200
 			connectionMaxRetries := 10
 			connectionBackOffSeconds := 5
 			collectionIntervalSeconds := 60
@@ -169,9 +170,10 @@ var _ = Describe("Configuration Creation", func() {
 						Image: "redkey-robin:latest",
 						Config: &redisv1.RobinConfig{
 							Reconciler: &redisv1.RobinConfigReconciler{
-								IntervalSeconds:        &intervalSec,
-								IntervalOnErrorSeconds: &intervalOnErrorSec,
-								IntervalOnWaitSeconds:  &intervalOnWaitSec,
+								IntervalSeconds:            &intervalSec,
+								IntervalOnErrorSeconds:     &intervalOnErrorSec,
+								IntervalOnWaitSeconds:      &intervalOnWaitSec,
+								NoProgressThresholdSeconds: &noProgressThresholdSec,
 							},
 							Cluster: &redisv1.RobinConfigCluster{
 								ConnectionMaxRetries:     &connectionMaxRetries,
@@ -205,6 +207,7 @@ var _ = Describe("Configuration Creation", func() {
 			Expect(*configs[0].Spec.RobinConfig.Reconciler.IntervalSeconds).To(Equal(30))
 			Expect(*configs[0].Spec.RobinConfig.Reconciler.IntervalOnErrorSeconds).To(Equal(12))
 			Expect(*configs[0].Spec.RobinConfig.Reconciler.IntervalOnWaitSeconds).To(Equal(10))
+			Expect(*configs[0].Spec.RobinConfig.Reconciler.NoProgressThresholdSeconds).To(Equal(7200))
 			Expect(*configs[0].Spec.RobinConfig.Cluster.ConnectionMaxRetries).To(Equal(10))
 			Expect(*configs[0].Spec.RobinConfig.Cluster.ConnectionBackOffSeconds).To(Equal(5))
 			Expect(*configs[0].Spec.RobinConfig.Metrics.CollectionIntervalSeconds).To(Equal(60))
@@ -214,6 +217,36 @@ var _ = Describe("Configuration Creation", func() {
 			Expect(configs[0].Spec.RobinConfig.Metrics.MetricsLabels).To(
 				Equal(map[string]string{"env": "prod", "team": "platform"}),
 			)
+		})
+	})
+
+	Context("When the no-progress threshold of Robin is set", func() {
+		// The Minimum=0 marker is enforced by the API server: 0 turns the report off and a negative value is invalid.
+		newClusterWithThreshold := func(name string, threshold int) *redisv1.Redkey {
+			cluster := newTestCluster(name, namespace)
+			cluster.Spec.Robin.Config = &redisv1.RobinConfig{
+				Reconciler: &redisv1.RobinConfigReconciler{NoProgressThresholdSeconds: &threshold},
+			}
+			return cluster
+		}
+
+		It("accepts 0", func() {
+			const clusterName = "config-threshold-zero"
+			Expect(k8sClient.Create(ctx, newClusterWithThreshold(clusterName, 0))).To(Succeed())
+			DeferCleanup(func() { deleteCluster(ctx, clusterName, namespace) })
+
+			reconcileCluster(ctx, types.NamespacedName{Name: clusterName, Namespace: namespace})
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(1))
+			Expect(configs[0].Spec.RobinConfig.Reconciler.NoProgressThresholdSeconds).NotTo(BeNil())
+			Expect(*configs[0].Spec.RobinConfig.Reconciler.NoProgressThresholdSeconds).To(Equal(0))
+		})
+
+		It("rejects a negative value", func() {
+			err := k8sClient.Create(ctx, newClusterWithThreshold("config-threshold-negative", -1))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("noProgressThresholdSeconds"))
 		})
 	})
 

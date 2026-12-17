@@ -106,6 +106,10 @@ robin:
       intervalSeconds: 30
       intervalOnErrorSeconds: 10
       intervalOnWaitSeconds: 10
+      # How long the configuration being applied can go without progress before Progressing is
+      # False/NoProgress. Omit it to use Robin's default (1 hour); 0 turns the report off. It has to
+      # be longer than the slowest step of a healthy operation (the synchronization of a shard).
+      # noProgressThresholdSeconds: 3600
     cluster:
       connectionMaxRetries: 10
       connectionBackOffSeconds: 10

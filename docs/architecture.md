@@ -120,6 +120,7 @@ spec:
         intervalSeconds: 10
         intervalOnErrorSeconds: 10
         intervalOnWaitSeconds: 10
+        noProgressThresholdSeconds: 3600
 ```
 
 **Status** — a simplified, aggregated view derived from `RedkeyConfig`:

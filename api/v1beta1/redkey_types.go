@@ -349,6 +349,16 @@ type RobinConfigReconciler struct {
 	IntervalSeconds        *int `json:"intervalSeconds,omitempty"`
 	IntervalOnErrorSeconds *int `json:"intervalOnErrorSeconds,omitempty"`
 	IntervalOnWaitSeconds  *int `json:"intervalOnWaitSeconds,omitempty"`
+
+	// NoProgressThresholdSeconds is how long the configuration being applied can go without its status, its
+	// substatus or its pods changing before Robin reports that it makes no progress: the Progressing condition
+	// is False with the reason NoProgress. It only reports, Robin never abandons an operation because it takes
+	// long. It has to be longer than the slowest step of an operation, for instance the synchronization of a
+	// shard with a large dataset. 0 turns the report off. When omitted, Robin uses the value of its
+	// --no-progress-threshold flag (one hour by default).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	NoProgressThresholdSeconds *int `json:"noProgressThresholdSeconds,omitempty"`
 }
 
 // RobinConfigCluster defines cluster configuration for Robin.

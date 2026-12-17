@@ -181,6 +181,50 @@ func TestRedkeyReconciler_CreateNewConfig_WithRobinConfig(t *testing.T) {
 	assert.Equal(t, metricsLabels, stored.Spec.RobinConfig.Metrics.MetricsLabels)
 }
 
+// The no-progress threshold travels in the RobinConfig of the configuration: omitted it stays out (Robin uses its
+// flag) and 0, which turns the report off, is not lost.
+func TestRedkeyReconciler_CreateNewConfig_NoProgressThreshold(t *testing.T) {
+	zero := 0
+	for name, tc := range map[string]struct {
+		threshold *int
+	}{
+		"omitted": {threshold: nil},
+		"zero":    {threshold: &zero},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := getScheme()
+			interval := 15
+			cluster := &redisv1.Redkey{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-cluster-threshold", Namespace: "default"},
+				Spec: redisv1.RedkeySpec{
+					Ephemeral: true,
+					Primaries: 3,
+					Robin: redisv1.RobinSpec{
+						Image: "redkey-robin:latest",
+						Config: &redisv1.RobinConfig{
+							Reconciler: &redisv1.RobinConfigReconciler{
+								IntervalSeconds:            &interval,
+								NoProgressThresholdSeconds: tc.threshold,
+							},
+						},
+					},
+				},
+			}
+
+			fakeClient := fake.NewClientBuilder().WithScheme(s).Build()
+			r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+			require.NoError(t, r.createNewConfig(context.TODO(), cluster, nil))
+
+			var stored redisv1.RedkeyConfig
+			require.NoError(t, fakeClient.Get(context.TODO(),
+				types.NamespacedName{Name: "test-cluster-threshold-1", Namespace: "default"}, &stored))
+			require.NotNil(t, stored.Spec.RobinConfig)
+			require.NotNil(t, stored.Spec.RobinConfig.Reconciler)
+			assert.Equal(t, tc.threshold, stored.Spec.RobinConfig.Reconciler.NoProgressThresholdSeconds)
+		})
+	}
+}
+
 func TestRedkeyReconciler_CreateNewConfig_WithLabelsAndAnnotations(t *testing.T) {
 	s := getScheme()
 

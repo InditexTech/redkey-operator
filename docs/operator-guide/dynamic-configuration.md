@@ -17,6 +17,7 @@ All settings in `spec.robin.config` are applied dynamically:
 | Reconciler idle interval | `reconciler.intervalSeconds` | How often Robin's reconciliation loop ticks when the cluster is idle |
 | Reconciler error interval | `reconciler.intervalOnErrorSeconds` | How often Robin retries after a reconciliation error |
 | Reconciler wait interval | `reconciler.intervalOnWaitSeconds` | How often Robin retries while waiting for readiness or convergence |
+| No-progress threshold | `reconciler.noProgressThresholdSeconds` | How long the configuration being applied can go without progress before `Progressing` is `False` with the reason `NoProgress` (default: one hour; `0` turns it off) |
 | Metrics collection interval | `metrics.collectionIntervalSeconds` | How often Robin polls Redis nodes for INFO metrics |
 | Redis INFO keys | `metrics.redisInfoKeys` | Which metrics are collected and exposed to Prometheus |
 | Connection retries | `cluster.connectionMaxRetries` | Max retries when connecting to a Redis node |
@@ -27,6 +28,8 @@ All settings in `spec.robin.config` are applied dynamically:
 | Auth secret reference | `spec.auth.secret` | Which Secret holds the Redis password |
 
 If any reconciler interval field is omitted from the CR, Robin keeps the value it started with. In particular, `intervalOnWaitSeconds` falls back to Robin's startup default of 10 seconds unless its CLI flag overrides it.
+
+`reconciler.noProgressThresholdSeconds` differs from the other settings. They follow the last applied configuration, but this one is about the operation that is running, so Robin reads it from the `RedkeyConfig` that it is applying. A change of the field that travels with an upgrade therefore sets the threshold of that upgrade. Omitted, Robin uses the value of its `--no-progress-threshold` flag (one hour). A configuration that is already `InProgress` keeps its own value: a later change of the field creates another configuration that waits behind it, unless the change is [forced](../architecture.md#forced-configurations).
 
 ### Settings that are *not* hot-reloadable
 

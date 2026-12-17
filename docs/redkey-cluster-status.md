@@ -180,6 +180,10 @@ configuration is in progress, including when the last one ended with `NoProgress
 to zero that has completed, and a scale-up from zero that has been observed but not aggregated yet, report it
 as `True` with their own reason.
 
+"A while" is one hour by default. `spec.robin.config.reconciler.noProgressThresholdSeconds` sets it per Redkey (`0` turns the
+report off), see [Dynamic Configuration](operator-guide/dynamic-configuration.md#which-settings-are-hot-reloadable). It has to be
+longer than the slowest step of a healthy operation, the synchronization of a shard.
+
 Robin never abandons an operation by itself. When `Progressing` is `False`, the owner of the cluster can correct the spec and ask for
 that change to be [forced](architecture.md#forced-configurations). For an upgrade that cannot start, see
 [An upgrade does not start](operator-guide/troubleshooting.md#an-upgrade-does-not-start-upgrading-for-ever) and

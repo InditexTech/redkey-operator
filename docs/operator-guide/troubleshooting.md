@@ -92,8 +92,9 @@ redis-cluster-6                        0/1     ImagePullBackOff   0          94s
 redis-cluster-7                        0/1     ImagePullBackOff   0          94s
 ```
 
-After one hour without a change of the status, the substatus or the pods (it is not configurable per Redkey yet,
-redkey-operator#196), the [`Progressing` condition](../redkey-cluster-status.md#progressing-condition) is `False` with the reason
+After one hour without a change of the status, the substatus or the pods (the default; `spec.robin.config.reconciler.noProgressThresholdSeconds`
+changes it per Redkey, see [Dynamic Configuration](dynamic-configuration.md)), the
+[`Progressing` condition](../redkey-cluster-status.md#progressing-condition) is `False` with the reason
 `NoProgress`, and its message names what the operation is doing and the pods that are not Ready and why:
 
 ```console
