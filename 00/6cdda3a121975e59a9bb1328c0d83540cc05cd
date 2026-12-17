@@ -1,0 +1,48 @@
+.github/workflows/chaos-on-demand.yml
+  s_00d6d1a4b466b8::t_d1aa1a8a8cd753 42
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_6ea4f956566ee8 1102-1114
+  s_00d6d1a4b466b8::t_6bb0b1092d8f8e 86-90
+  s_00d6d1a4b466b8::t_ad89ee31964a7b 210
+  s_00d6d1a4b466b8::t_d2ca3093fac073 17
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_58a01373c548f5 14
+test/chaos/framework/cluster.go
+  s_00d6d1a4b466b8::t_a41358f58f1aad 75-77
+  s_00d6d1a4b466b8::t_62dfc5c9dd5433 171-174
+test/chaos/replicated_upgrade_test.go
+  s_00d6d1a4b466b8::t_69165834eef780 35-36,38-42,51,53
+test/chaos/replicated_forced_test.go
+  s_00d6d1a4b466b8::t_029c095202d538 181-182
+  s_00d6d1a4b466b8::t_259e52673fd7e1 337
+  s_00d6d1a4b466b8::t_0dc32241a73c5f 308
+  s_00d6d1a4b466b8::t_564a77715bb6b6 383-384
+  s_00d6d1a4b466b8::t_8e3014f3863f0d 375-378
+  s_00d6d1a4b466b8::t_1f94329b7398b1 290
+  s_00d6d1a4b466b8::t_b1c2795aa70ef5 123-125
+  s_00d6d1a4b466b8::t_fe6f1f7be6729f 1-122,126-180,183-256,262-266,268-289,291-307,309-334,339-374,379-382,385-387
+  s_00d6d1a4b466b8::t_b2b9b60ee438bc 257-261
+  s_00d6d1a4b466b8::t_f0bac9cedde985 267
+  s_00d6d1a4b466b8::t_467ef132d4ba28 335-336,338
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_3984379ae38f49 190
+  s_00d6d1a4b466b8::t_c0ebc25cf54797 331
+  s_00d6d1a4b466b8::t_3005f9a7573d96 330,332
+  s_00d6d1a4b466b8::t_d96381b073d94a 271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "006cdda3a121975e59a9bb1328c0d83540cc05cd",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
