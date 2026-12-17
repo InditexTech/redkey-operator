@@ -405,7 +405,7 @@ lose data.
 | A primary whose container crashes or is OOM-killed | 8 | 5 | 8 | 82.8 s / 51.8 s / 81.1 s |
 | An upgrade with a fault on the reserve pod | 13 | 12 | 13 | 133.8 s / 121.8 s / 132.1 s |
 | An operation of a spec with a fault in it | 13 | 13 | 13 | 132.7 s / 131.7 s / 131.2 s (the upgrade with a reserve pod deleted: 123.8 s / 109.7 s / 122.1 s) |
-| A scale-down in which a primary of a kept shard crashes | 25 | 25 | 25 | 223.9 s / 222.7 s / 221.4 s |
+| A scale-down in which a primary of a kept shard crashes | 4 | 4 | 4 | 34.5 s / 33.4 s / 33.2 s |
 | An operation of the soak | 21 | 12 | 21 | 219.9 s / 122.3 s / 217.7 s |
 | Without replicas: a primary lost | 4 | 2.5 | - | 38.5 s / 24.8 s |
 | Without replicas: a container that crashes or is OOM-killed | 3.5 | 2 | - | 34.4 s / 14.6 s |
@@ -416,8 +416,10 @@ They were calibrated with the same runs as the client limits (#161: three full r
 hosted runner, 15 jobs, in `warn` mode) so that no window used more than 70 % of a bound with the smallest unit
 (15 s). The two full runs in `enforce` that validated the limits (8 jobs, 634 windows of clusters with replicas) used
 no more than that either, except the scale-down in which a primary of a kept shard crashes: it took 2 min in the runs
-of `warn` and 3 min 44 s in one of `enforce` (the Redkey was not Ready for 3 min 40 s), 90 % of the bound of an
-operation, so it has bounds of its own. The upgrade with a fault on the reserve pod takes two minutes because the
+of `warn` and 3 min 44 s in one of `enforce` (the Redkey was not Ready for 3 min 40 s). Robin waited about 90 s for
+the address of the pod that it had deleted (redkey-robin#132); with that fixed, four runs on a hosted runner recover in
+24.5 s to 34.5 s (a recovery unit of 19 s to 23 s), so its bounds are 4 units, which fail a return of the stall (5 to 8
+units) and leave the worst run at 38 % to 45 %. The upgrade with a fault on the reserve pod takes two minutes because the
 operation goes on after the fault, which is why it has the bounds of an operation. A shard without a
 second copy for 80 s is what a replica that synchronizes takes in the soak, with its ballast.
 
