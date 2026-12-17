@@ -98,6 +98,7 @@ jobs:
         INPUT_LABEL: ${{ inputs.label }}
         INPUT_SOAK: ${{ inputs.soak-duration }}
         INPUT_SEED: ${{ inputs.seed }}
+        INPUT_LIMITS: ${{ inputs.client-limits }}
         INPUT_FACTOR: ${{ inputs.limits-factor }}
         INPUT_BIGDATA_MIB: ${{ inputs.bigdata-mib }}
       run: |
@@ -161,6 +162,14 @@ jobs:
         echo "seed=${seed}" >> "$GITHUB_OUTPUT"
         echo "Chaos seed: ${seed}"
 
+        # What the specs do when an input is empty, which the summary says instead of leaving it blank.
+        limits_mode="${INPUT_LIMITS:-enforce}"
+        limits_factor="${INPUT_FACTOR:-1}"
+        soak_each="${INPUT_SOAK:-20m}"
+        bigdata_mib="${INPUT_BIGDATA_MIB:-256}"
+        any_soak=0
+        any_bigdata=0
+
         # Specs that a Ginkgo label filter selects, counted from the compiled suite without a cluster.
         count_specs() {
           local output
@@ -184,16 +193,31 @@ jobs:
           echo
         } >> "$GITHUB_STEP_SUMMARY"
 
-        # name | filter to count the specs | make target | LABEL given to it.
+        # name | filter to count the specs | make target | LABEL given to it. The summary line says what the
+        # group will do that depends on the inputs: the soak specs last soak-duration each, and the ones with a
+        # large dataset hold bigdata-mib per primary.
         add_group() {
-          local name="$1" filter="$2" target="$3" make_label="$4" multinode="$5" specs
+          local name="$1" filter="$2" target="$3" make_label="$4" multinode="$5" specs bigdata_specs detail=""
           specs="$(count_specs "${filter}")"
           echo "${name}: ${specs:-0} specs with \"${filter}\""
           if [[ "${specs:-0}" -gt 0 ]]; then
+            bigdata_specs="$(count_specs "(${filter}) && bigdata")"
+            if [[ "${name}" == soak* ]]; then
+              detail=", ${soak_each} each"
+              any_soak=1
+            fi
+            if [[ "${bigdata_specs:-0}" -gt 0 ]]; then
+              if [[ "${bigdata_specs}" -eq "${specs}" ]]; then
+                detail="${detail}, ${bigdata_mib} MiB per primary"
+              else
+                detail="${detail}, ${bigdata_specs} with ${bigdata_mib} MiB per primary"
+              fi
+              any_bigdata=1
+            fi
             matrix="$(jq -c --arg name "${name}" --arg target "${target}" --arg label "${make_label}" \
-              --argjson multinode "${multinode}" \
-              '. + [{name: $name, target: $target, label: $label, multinode: $multinode}]' <<<"${matrix}")"
-            echo "- \`${name}\`: ${specs} specs" >> "$GITHUB_STEP_SUMMARY"
+              --argjson multinode "${multinode}" --argjson bigdata "$([[ "${bigdata_specs:-0}" -gt 0 ]] && echo true || echo false)" \
+              '. + [{name: $name, target: $target, label: $label, multinode: $multinode, bigdata: $bigdata}]' <<<"${matrix}")"
+            echo "- \`${name}\`: ${specs} specs${detail}" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "- \`${name}\`: no specs, not run" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -216,6 +240,20 @@ jobs:
           fail "no spec matches the filter ${filter} (level ${level}, label ${label:-none}). The labels of the suite are: ${labels:-unknown}"
         fi
         echo "matrix={\"include\":${matrix}}" >> "$GITHUB_OUTPUT"
+
+        # The settings that the groups above run with, where they apply.
+        {
+          echo
+          echo "### Configuration"
+          echo
+          echo "- Client limits: \`${limits_mode}\` x \`${limits_factor}\` (the client limits and the bounds of the recoveries)"
+          if [[ "${any_soak}" -eq 1 ]]; then
+            echo "- Soak duration: \`${soak_each}\` per soak spec"
+          fi
+          if [[ "${any_bigdata}" -eq 1 ]]; then
+            echo "- Data per primary of the bigdata specs: \`${bigdata_mib}\` MiB"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
 
   chaos:
     name: Chaos (${{ matrix.name }})
@@ -315,7 +353,9 @@ jobs:
       if: always()
       working-directory: redkey-operator
       env:
+        GROUP_NAME: ${{ matrix.name }}
         GROUP_LABEL: ${{ matrix.label }}
+        GROUP_BIGDATA: ${{ matrix.bigdata }}
         ROBIN_REF: ${{ inputs.robin-ref || 'main' }}
         ROBIN_SHA: ${{ needs.plan.outputs.robin-sha }}
       run: |
@@ -327,8 +367,13 @@ jobs:
           echo "- Seed: \`${CHAOS_SEED}\`"
           echo "- Operator: \`${GITHUB_REF_NAME}\` at \`$(git rev-parse --short HEAD)\`"
           echo "- Robin: \`${ROBIN_REF}\` at \`${ROBIN_SHA:0:12}\`"
-          echo "- Soak duration: \`${CHAOS_SOAK_DURATION:-default}\`, client limits: \`${CHAOS_CLIENT_LIMITS}\` x \`${CHAOS_CLIENT_LIMITS_FACTOR}\`"
-          echo "- Data per primary of the bigdata specs: \`${CHAOS_BIGDATA_MIB:-256}\` MiB"
+          echo "- Client limits: \`${CHAOS_CLIENT_LIMITS:-enforce}\` x \`${CHAOS_CLIENT_LIMITS_FACTOR:-1}\`"
+          if [[ "${GROUP_NAME}" == soak* ]]; then
+            echo "- Soak duration: \`${CHAOS_SOAK_DURATION:-20m}\` per soak spec"
+          fi
+          if [[ "${GROUP_BIGDATA}" == true ]]; then
+            echo "- Data per primary of the bigdata specs: \`${CHAOS_BIGDATA_MIB:-256}\` MiB"
+          fi
           if [[ -f "${log}" ]]; then
             echo
             echo '```'
