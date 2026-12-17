@@ -308,6 +308,82 @@ var _ = Describe("Configuration Creation", func() {
 		})
 	})
 
+	Context("When the owner forces a configuration", Ordered, func() {
+		const clusterName = "config-create-forced"
+		namespacedName := types.NamespacedName{Name: clusterName, Namespace: namespace}
+
+		BeforeAll(func() {
+			Expect(k8sClient.Create(ctx, newTestCluster(clusterName, namespace))).To(Succeed())
+		})
+
+		AfterAll(func() {
+			deleteCluster(ctx, clusterName, namespace)
+		})
+
+		changeSpec := func(primaries int32, annotations map[string]string) {
+			GinkgoHelper()
+			var cluster redisv1.Redkey
+			Expect(k8sClient.Get(ctx, namespacedName, &cluster)).To(Succeed())
+			cluster.Spec.Primaries = primaries
+			if annotations != nil {
+				cluster.Annotations = annotations
+			}
+			Expect(k8sClient.Update(ctx, &cluster)).To(Succeed())
+			reconcileCluster(ctx, namespacedName)
+		}
+
+		It("should not mark the first config", func() {
+			reconcileCluster(ctx, namespacedName)
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(1))
+			Expect(configs[0].Annotations).NotTo(HaveKey(redisv1.ConfigForcedAnnotation))
+		})
+
+		It("should mark the config of a change made with the annotation and remove the annotation", func() {
+			changeSpec(5, map[string]string{redisv1.ConfigForceApplyAnnotation: "true"})
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(2))
+			Expect(configs[1].Spec.Primaries).To(Equal(int32(5)))
+			Expect(configs[1].Annotations).To(HaveKeyWithValue(redisv1.ConfigForcedAnnotation, "true"))
+
+			var cluster redisv1.Redkey
+			Expect(k8sClient.Get(ctx, namespacedName, &cluster)).To(Succeed())
+			Expect(cluster.Annotations).NotTo(HaveKey(redisv1.ConfigForceApplyAnnotation))
+			Expect(cluster.Status.ObservedGeneration).To(Equal(cluster.Generation))
+		})
+
+		It("should not force the following change and keep the record of the first", func() {
+			changeSpec(7, nil)
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(3))
+			Expect(configs[1].Annotations).To(HaveKeyWithValue(redisv1.ConfigForcedAnnotation, "true"))
+			Expect(configs[2].Annotations).NotTo(HaveKey(redisv1.ConfigForcedAnnotation))
+		})
+
+		It("should keep the annotation until a change creates a config", func() {
+			var cluster redisv1.Redkey
+			Expect(k8sClient.Get(ctx, namespacedName, &cluster)).To(Succeed())
+			cluster.Annotations = map[string]string{redisv1.ConfigForceApplyAnnotation: "true"}
+			Expect(k8sClient.Update(ctx, &cluster)).To(Succeed())
+			reconcileCluster(ctx, namespacedName)
+
+			Expect(listConfigs(ctx, clusterName, namespace)).To(HaveLen(3))
+			Expect(k8sClient.Get(ctx, namespacedName, &cluster)).To(Succeed())
+			Expect(cluster.Annotations).To(HaveKeyWithValue(redisv1.ConfigForceApplyAnnotation, "true"))
+
+			changeSpec(9, nil)
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(4))
+			Expect(configs[3].Annotations).To(HaveKeyWithValue(redisv1.ConfigForcedAnnotation, "true"))
+			Expect(k8sClient.Get(ctx, namespacedName, &cluster)).To(Succeed())
+			Expect(cluster.Annotations).NotTo(HaveKey(redisv1.ConfigForceApplyAnnotation))
+		})
+	})
+
 	Context("When reconciling a deleted Redkey", func() {
 		const clusterName = "config-create-notfound"
 		namespacedName := types.NamespacedName{Name: clusterName, Namespace: namespace}

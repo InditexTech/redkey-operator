@@ -180,6 +180,9 @@ configuration is in progress, including when the last one ended with `NoProgress
 to zero that has completed, and a scale-up from zero that has been observed but not aggregated yet, report it
 as `True` with their own reason.
 
+Robin never abandons an operation by itself. When `Progressing` is `False`, the owner of the cluster can correct the spec and ask for
+that change to be [forced](architecture.md#forced-configurations).
+
 All conditions are also exported as the `redkey_status_condition` metric, see
 [Status condition metric](observability.md#status-condition-metric).
 

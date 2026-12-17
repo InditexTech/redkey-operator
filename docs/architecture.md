@@ -230,6 +230,21 @@ Rather than updating a single `RedkeyConfig` in-place, the Operator creates a **
 
 Each `RedkeyConfig` is named `<cluster-name>-<sequence>` (e.g. `mycluster-3`) and carries the counter in `spec.sequence`. All configs for the same cluster share the label `redkey.inditex.dev/cluster: <cluster-name>`, enabling efficient listing. The Operator tracks the current generation of the `Redkey` CR via an annotation (`redkey.inditex.dev/cluster-generation`) on each config to avoid creating duplicate configs for the same generation.
 
+### Forced configurations
+
+A configuration that cannot complete (for instance an upgrade to an image that does not exist) holds back the ones behind it. When the owner of the cluster knows that the stuck operation can be abandoned, they can ask for the next change to be **forced**: the Operator marks the `RedkeyConfig` that it creates for that change, and Robin decides what the mark allows (it replaces an `InProgress` configuration only when abandoning it is safe; see redkey-robin#42). The Operator only passes the mark, so it has no effect on how configurations are processed until Robin uses it.
+
+| Annotation | On | Set by | Meaning |
+|------------|----|--------|---------|
+| `redkey.inditex.dev/config-force-apply: "true"` | `Redkey` | The user | The `RedkeyConfig` of the next change of the spec has to be forced |
+| `redkey.inditex.dev/config-forced: "true"` | `RedkeyConfig` | The Operator | The configuration was created while the `Redkey` asked to force it. It stays as the record that it was forced |
+
+- Only the value `true` counts. Any other value is ignored and left as it is.
+- It is **one-shot**: when the Operator creates a `RedkeyConfig` for a change of the spec and the `Redkey` has `config-force-apply`, it sets `config-forced` on that configuration and removes `config-force-apply` from the `Redkey`, so the following changes are not forced by accident. `config-forced` stays on the configuration.
+- The annotation alone creates no configuration, because configurations are created for changes of the spec (`metadata.generation`). It stays on the `Redkey` until the next change of the spec, which it forces. Set it together with the corrective change, for instance `kubectl annotate redkey <name> redkey.inditex.dev/config-force-apply=true` followed by the `kubectl patch` that corrects the spec.
+- It is meant for an imperative `kubectl annotate` on a stuck cluster, not for a declarative manifest: a GitOps tool or `helm upgrade` would put it back after the Operator removes it, and every change would be forced.
+- If the Operator cannot remove the annotation after creating the forced configuration, it retries and then fails the reconcile with the error, which is logged and counted in `redkey_reconcile_stage_errors_total{stage="create_new_config"}`. Check that the `Redkey` no longer has the annotation (remove it by hand if it does), or the next change is forced too.
+
 ### Configuration Lifecycle
 
 Each `RedkeyConfig` transitions through the following phases in `status.configPhase`:

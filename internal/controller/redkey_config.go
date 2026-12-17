@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -108,6 +109,12 @@ func (r *RedkeyReconciler) createNewConfig(ctx context.Context, cluster *redisv1
 		config.Spec.RobinConfig = cluster.Spec.Robin.Config
 	}
 
+	// A config created while the Redkey asks for it is marked as forced; Robin decides what the mark allows.
+	forced := cluster.Annotations[redisv1.ConfigForceApplyAnnotation] == redisv1.ConfigMarkValue
+	if forced {
+		config.Annotations[redisv1.ConfigForcedAnnotation] = redisv1.ConfigMarkValue
+	}
+
 	// Set ownerReference — enables cascading deletion and event-driven reconciliation
 	if err := controllerutil.SetControllerReference(cluster, config, r.Scheme); err != nil {
 		return err
@@ -135,7 +142,37 @@ func (r *RedkeyReconciler) createNewConfig(ctx context.Context, cluster *redisv1
 	}
 	redkeyConfigCreations.WithLabelValues(reason).Inc()
 
-	log.Info("Created new RedkeyConfig", "config", config.Name)
+	log.Info("Created new RedkeyConfig", "config", config.Name, "forced", forced)
+
+	// One-shot: the annotation forces the config that it was created for and no other. It is not removed when the
+	// config already existed (stale cache), because that config may not have been created for this annotation.
+	if forced {
+		if err := r.consumeConfigForceApply(ctx, cluster); err != nil {
+			return fmt.Errorf("remove the %s annotation after creating the forced RedkeyConfig %s: %w",
+				redisv1.ConfigForceApplyAnnotation, config.Name, err)
+		}
+	}
+	return nil
+}
+
+// consumeConfigForceApply removes the force annotation from the Redkey once a RedkeyConfig carries the mark, so
+// that it forces one config only. A merge patch is used, so that it needs no resourceVersion and cannot conflict
+// with the changes of the user. The patch is sent with a copy and the response is discarded: cluster keeps the
+// generation of the snapshot of this reconcile, which the status aggregation must not run ahead of.
+func (r *RedkeyReconciler) consumeConfigForceApply(ctx context.Context, cluster *redisv1.Redkey) error {
+	body, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"annotations": map[string]any{redisv1.ConfigForceApplyAnnotation: nil}},
+	})
+	if err != nil {
+		return err
+	}
+	err = retry.OnError(retry.DefaultBackoff, func(err error) bool { return !errors.IsNotFound(err) }, func() error {
+		return r.Patch(ctx, cluster.DeepCopy(), client.RawPatch(types.MergePatchType, body))
+	})
+	if err = client.IgnoreNotFound(err); err != nil {
+		return err
+	}
+	delete(cluster.Annotations, redisv1.ConfigForceApplyAnnotation)
 	return nil
 }
 

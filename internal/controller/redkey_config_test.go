@@ -21,6 +21,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	redisv1 "github.com/inditextech/redkey-operator/api/v1beta1"
 )
@@ -282,6 +283,147 @@ func TestRedkeyReconciler_CreateNewConfig_SetControllerReferenceError(t *testing
 	err := r.createNewConfig(context.TODO(), cluster, nil)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no kind is registered")
+}
+
+func forceApplyCluster(name string, annotations map[string]string) *redisv1.Redkey {
+	return &redisv1.Redkey{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Generation: 2, Annotations: annotations},
+		Spec:       redisv1.RedkeySpec{Ephemeral: true, Primaries: 3, Robin: redisv1.RobinSpec{Image: "redkey-robin:latest"}},
+	}
+}
+
+func getConfig(t *testing.T, c client.Client, name string) redisv1.RedkeyConfig {
+	t.Helper()
+	var config redisv1.RedkeyConfig
+	require.NoError(t, c.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: "default"}, &config))
+	return config
+}
+
+func getRedkey(t *testing.T, c client.Client, name string) redisv1.Redkey {
+	t.Helper()
+	var cluster redisv1.Redkey
+	require.NoError(t, c.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: "default"}, &cluster))
+	return cluster
+}
+
+func TestRedkeyReconciler_CreateNewConfig_ForceApplyMarksTheConfigAndIsConsumed(t *testing.T) {
+	s := getScheme()
+	cluster := forceApplyCluster("force", map[string]string{
+		redisv1.ConfigForceApplyAnnotation: "true",
+		"example.com/keep":                 "me",
+	})
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster).Build()
+	r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+
+	require.NoError(t, r.createNewConfig(context.TODO(), cluster, nil))
+
+	config := getConfig(t, fakeClient, "force-1")
+	assert.Equal(t, "true", config.Annotations[redisv1.ConfigForcedAnnotation])
+	assert.Equal(t, "2", config.Annotations["redkey.inditex.dev/cluster-generation"])
+
+	stored := getRedkey(t, fakeClient, "force")
+	assert.NotContains(t, stored.Annotations, redisv1.ConfigForceApplyAnnotation)
+	assert.Equal(t, "me", stored.Annotations["example.com/keep"], "only the force annotation is removed")
+	assert.NotContains(t, cluster.Annotations, redisv1.ConfigForceApplyAnnotation, "the snapshot of the reconcile agrees")
+	assert.Equal(t, int64(2), cluster.Generation, "the snapshot keeps its generation")
+}
+
+func TestRedkeyReconciler_CreateNewConfig_WithoutForceApplyIsNotForced(t *testing.T) {
+	for name, annotations := range map[string]map[string]string{
+		"no annotation":         nil,
+		"another value":         {redisv1.ConfigForceApplyAnnotation: "yes"},
+		"the value is not true": {redisv1.ConfigForceApplyAnnotation: "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := getScheme()
+			cluster := forceApplyCluster("plain", annotations)
+			fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster).Build()
+			r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+
+			require.NoError(t, r.createNewConfig(context.TODO(), cluster, nil))
+
+			assert.NotContains(t, getConfig(t, fakeClient, "plain-1").Annotations, redisv1.ConfigForcedAnnotation)
+			assert.Equal(t, annotations, getRedkey(t, fakeClient, "plain").Annotations, "the Redkey is not touched")
+		})
+	}
+}
+
+func TestRedkeyReconciler_CreateNewConfig_ForceApplyForcesOnlyTheFirstOfTwoChanges(t *testing.T) {
+	s := getScheme()
+	cluster := forceApplyCluster("twice", map[string]string{redisv1.ConfigForceApplyAnnotation: "true"})
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster).Build()
+	r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+
+	require.NoError(t, r.createNewConfig(context.TODO(), cluster, nil))
+	first := getConfig(t, fakeClient, "twice-1")
+
+	cluster.Generation = 3
+	require.NoError(t, r.createNewConfig(context.TODO(), cluster, &first))
+
+	assert.Equal(t, "true", getConfig(t, fakeClient, "twice-1").Annotations[redisv1.ConfigForcedAnnotation], "the first keeps the record")
+	assert.NotContains(t, getConfig(t, fakeClient, "twice-2").Annotations, redisv1.ConfigForcedAnnotation)
+}
+
+func TestRedkeyReconciler_CreateNewConfig_AlreadyExistingConfigDoesNotConsumeTheAnnotation(t *testing.T) {
+	s := getScheme()
+	cluster := forceApplyCluster("stale", map[string]string{redisv1.ConfigForceApplyAnnotation: "true"})
+	existing := &redisv1.RedkeyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "stale-1", Namespace: "default"},
+		Spec:       redisv1.RedkeyConfigSpec{Sequence: 1},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster, existing).Build()
+	r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+
+	// A stale list that does not show stale-1 makes the reconcile try to create it again.
+	require.NoError(t, r.createNewConfig(context.TODO(), cluster, nil))
+
+	assert.NotContains(t, getConfig(t, fakeClient, "stale-1").Annotations, redisv1.ConfigForcedAnnotation, "the config that exists is not changed")
+	assert.Contains(t, getRedkey(t, fakeClient, "stale").Annotations, redisv1.ConfigForceApplyAnnotation,
+		"the config that exists may not have been created for this annotation")
+}
+
+func TestRedkeyReconciler_CreateNewConfig_ForceApplyRetriesTheRemovalAndFailsLoudly(t *testing.T) {
+	s := getScheme()
+	patches := 0
+	failures := 1
+	newReconciler := func(cluster *redisv1.Redkey) (*RedkeyReconciler, client.Client) {
+		patches = 0
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster).
+			WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
+				patch client.Patch, opts ...client.PatchOption) error {
+				patches++
+				if patches <= failures {
+					return errors.New("the API server is not available")
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			}}).Build()
+		return &RedkeyReconciler{Client: c, Scheme: s}, c
+	}
+
+	t.Run("a transient failure is retried", func(t *testing.T) {
+		failures = 1
+		cluster := forceApplyCluster("retry", map[string]string{redisv1.ConfigForceApplyAnnotation: "true"})
+		r, c := newReconciler(cluster)
+
+		require.NoError(t, r.createNewConfig(context.TODO(), cluster, nil))
+
+		assert.Equal(t, 2, patches)
+		assert.NotContains(t, getRedkey(t, c, "retry").Annotations, redisv1.ConfigForceApplyAnnotation)
+	})
+
+	t.Run("a persistent failure is returned and the config stays forced", func(t *testing.T) {
+		failures = 100
+		cluster := forceApplyCluster("fails", map[string]string{redisv1.ConfigForceApplyAnnotation: "true"})
+		r, c := newReconciler(cluster)
+
+		err := r.createNewConfig(context.TODO(), cluster, nil)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "the API server is not available")
+		assert.Contains(t, err.Error(), "fails-1")
+		assert.Equal(t, "true", getConfig(t, c, "fails-1").Annotations[redisv1.ConfigForcedAnnotation])
+		assert.Contains(t, getRedkey(t, c, "fails").Annotations, redisv1.ConfigForceApplyAnnotation)
+	})
 }
 
 func TestRedkeyReconciler_UpdateConfigGeneration(t *testing.T) {
