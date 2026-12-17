@@ -181,7 +181,10 @@ to zero that has completed, and a scale-up from zero that has been observed but 
 as `True` with their own reason.
 
 Robin never abandons an operation by itself. When `Progressing` is `False`, the owner of the cluster can correct the spec and ask for
-that change to be [forced](architecture.md#forced-configurations).
+that change to be [forced](architecture.md#forced-configurations). For an upgrade that cannot start, see
+[An upgrade does not start](operator-guide/troubleshooting.md#an-upgrade-does-not-start-upgrading-for-ever) and
+[An upgrade that cannot start](operator-guide/upgrade.md#an-upgrade-that-cannot-start): they list when a forced change replaces
+the operation in progress and when it waits. The condition needs a Robin that includes redkey-robin#42.
 
 All conditions are also exported as the `redkey_status_condition` metric, see
 [Status condition metric](observability.md#status-condition-metric).

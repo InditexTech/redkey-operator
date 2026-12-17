@@ -66,6 +66,97 @@ blocked`). The step in progress, with the pods the shard moves from and to, is i
 Once the underlying cause is fixed, Robin resumes the recorded step on the next reconcile — no
 manual status edit is required.
 
+### An upgrade does not start (`Upgrading` for ever)
+
+A change that recycles the pods (a new `image`, for instance) can be one that the cluster cannot apply: the most common
+case is an image tag that does not exist. Robin starts the [Rolling N+1 upgrade](upgrade.md) by adding its extra pods with
+the new pod template and waits for them to be Ready, and they never are. The pods that serve keep running with the
+previous image and **no data has moved**, but Robin applies the configurations one at a time, so the change that corrects
+the image waits (`Pending`) behind the one that cannot complete. Robin does not abandon an operation because it takes
+long, so the cluster stays like that until you say what to do.
+
+**How to see it.** The `Redkey` stays in `Upgrading` with the substatus `AddingExtraNode`, and the extra pods (the highest
+ordinals) do not start:
+
+```console
+$ kubectl get rk redis-cluster -o wide
+NAME            MODE      PRIMARIES   REPLICAS   EPHEMERAL   PURGEKEYS   STORAGE   DELETEPVC   PHASE         STATUS      SUBSTATUS         PARTITION
+redis-cluster   cluster   3           1          true        false                 true        Configuring   Upgrading   AddingExtraNode   0
+
+$ kubectl get pods
+NAME                                   READY   STATUS             RESTARTS   AGE
+redis-cluster-0                        1/1     Running            0          4m20s
+...
+redis-cluster-5                        1/1     Running            0          4m20s
+redis-cluster-6                        0/1     ImagePullBackOff   0          94s
+redis-cluster-7                        0/1     ImagePullBackOff   0          94s
+```
+
+After one hour without a change of the status, the substatus or the pods (it is not configurable per Redkey yet,
+redkey-operator#196), the [`Progressing` condition](../redkey-cluster-status.md#progressing-condition) is `False` with the reason
+`NoProgress`, and its message names what the operation is doing and the pods that are not Ready and why:
+
+```console
+$ kubectl get rk redis-cluster -o jsonpath='{.status.conditions[?(@.type=="Progressing")]}'
+{"message":"Upgrading/AddingExtraNode has made no progress since 2026-12-17T14:44:25Z; pods that are not Ready: redis-cluster-6 (ImagePullBackOff), redis-cluster-7 (ImagePullBackOff)","reason":"NoProgress","status":"False","type":"Progressing", ...}
+```
+
+The same condition is exported as the `redkey_status_condition` metric, so it can be alerted on (see
+[Status condition metric](../observability.md#status-condition-metric)):
+
+```promql
+max by (namespace, name, reason) (redkey_status_condition{condition="Progressing", status="false", reason="NoProgress"} == 1)
+```
+
+This needs a Robin that includes redkey-robin#42. With an older Robin the condition is `Unknown` with the reason
+`Reconciling` while the upgrade runs, and the mark below is ignored.
+
+**How to recover.** Correct the change and ask for it to be **forced**, in a single update, so that the mark and the
+correction go together. It is a one-shot, imperative annotation (see [Forced configurations](../architecture.md#forced-configurations)):
+
+```shell
+kubectl patch rk redis-cluster --type merge \
+  -p '{"metadata":{"annotations":{"redkey.inditex.dev/config-force-apply":"true"}},"spec":{"image":"redis:8.10"}}'
+```
+
+The operator creates the `RedkeyConfig` of that change marked as forced and removes the annotation from the `Redkey`, and
+Robin replaces the upgrade that cannot start with it: it puts the ConfigMap, the pod template, the Service and the
+PodDisruptionBudget back as the last applied configuration left them, removes the extra pods and the upgrade record, and
+applies the forced configuration the usual way. If the correction is the image the cluster already runs, as above, there is
+nothing else to do and it is applied at once; with another valid image, a new upgrade starts. The pods that serve are
+not restarted. Shortly after:
+
+```console
+$ kubectl get redkeyconfig -o custom-columns='NAME:.metadata.name,PHASE:.status.configPhase,FORCED:.metadata.annotations.redkey\.inditex\.dev/config-forced'
+NAME              PHASE     FORCED
+redis-cluster-3   Applied   true
+
+$ kubectl get rk redis-cluster -o jsonpath='{.metadata.annotations}'
+{"redkey.inditex.dev/pvc-policies-version":"1"}
+
+$ kubectl get rk redis-cluster -o wide
+NAME            MODE      PRIMARIES   REPLICAS   EPHEMERAL   PURGEKEYS   STORAGE   DELETEPVC   PHASE   STATUS   SUBSTATUS   PARTITION
+redis-cluster   cluster   3           1          true        false                 true        Ready   Ready                0
+```
+
+Check that the `Redkey` is `Ready` and no longer has `config-force-apply`, and that the new `RedkeyConfig` has
+`config-forced: "true"`. That mark is the record that the configuration was forced, and it lasts while it is the applied
+one: the operator keeps only the latest applied `RedkeyConfig`, so it goes when the next change is applied.
+
+**When it is not forced.** Robin only replaces an upgrade that has moved no data. If the upgrade has already started
+to move shards (`SyncingReplicas`, `FailingOver`, `RollingUpdate`, `ReleasingExtraNodes` or `RemovingExtraNode`), or its extra
+pods are Ready, or the operation is not an upgrade, the forced configuration **waits** behind it and is applied when the
+one in progress finishes. Robin logs why each time it changes, and once the threshold has passed the message of `Progressing`
+says it too:
+
+```console
+$ kubectl logs deploy/redis-cluster-robin | grep "forced configuration"
+level=WARN msg="The forced configuration cannot replace the one that is in progress" forced=redis-cluster-6 inProgress=redis-cluster-5 reason="the upgrade has already started to move shards (SyncingReplicas)"
+```
+
+In that case fix the cause as described in [An upgrade is stuck on a partition](#an-upgrade-is-stuck-on-a-partition). The
+table of [An upgrade that cannot start](upgrade.md#an-upgrade-that-cannot-start) lists what is replaced and what waits.
+
 ## Cluster manager commands
 
 Below are a list of commands and code snippets for inspecting and repairing the cluster. Most commands use kubectl combined with the Redkey cluster manager tool. This tool is invoked with

@@ -232,12 +232,12 @@ Each `RedkeyConfig` is named `<cluster-name>-<sequence>` (e.g. `mycluster-3`) an
 
 ### Forced configurations
 
-A configuration that cannot complete (for instance an upgrade to an image that does not exist) holds back the ones behind it. When the owner of the cluster knows that the stuck operation can be abandoned, they can ask for the next change to be **forced**: the Operator marks the `RedkeyConfig` that it creates for that change, and Robin decides what the mark allows (it replaces an `InProgress` configuration only when abandoning it is safe; see redkey-robin#42). The Operator only passes the mark, so it has no effect on how configurations are processed until Robin uses it.
+A configuration that cannot complete (for instance an upgrade to an image that does not exist) holds back the ones behind it. When the owner of the cluster knows that the stuck operation can be abandoned, they can ask for the next change to be **forced**: the Operator marks the `RedkeyConfig` that it creates for that change, and Robin decides what the mark allows. Robin replaces the configuration that is `InProgress` with the forced one only when abandoning it is safe, which today is a Rolling N+1 upgrade that has not moved any data; in any other state the forced configuration waits behind it (see [An upgrade that cannot start](operator-guide/upgrade.md#an-upgrade-that-cannot-start) for the rules and [An upgrade does not start](operator-guide/troubleshooting.md#an-upgrade-does-not-start-upgrading-for-ever) for the commands). The Operator only passes the mark; it needs a Robin that includes redkey-robin#42, and an older Robin ignores it.
 
 | Annotation | On | Set by | Meaning |
 |------------|----|--------|---------|
 | `redkey.inditex.dev/config-force-apply: "true"` | `Redkey` | The user | The `RedkeyConfig` of the next change of the spec has to be forced |
-| `redkey.inditex.dev/config-forced: "true"` | `RedkeyConfig` | The Operator | The configuration was created while the `Redkey` asked to force it. It stays as the record that it was forced |
+| `redkey.inditex.dev/config-forced: "true"` | `RedkeyConfig` | The Operator | The configuration was created while the `Redkey` asked to force it. It stays as the record that it was forced, while it is the applied configuration: the Operator keeps only the latest applied `RedkeyConfig`, so it goes when the next change is applied |
 
 - Only the value `true` counts. Any other value is ignored and left as it is.
 - It is **one-shot**: when the Operator creates a `RedkeyConfig` for a change of the spec and the `Redkey` has `config-force-apply`, it sets `config-forced` on that configuration and removes `config-force-apply` from the `Redkey`, so the following changes are not forced by accident. `config-forced` stays on the configuration.

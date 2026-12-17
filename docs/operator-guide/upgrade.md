@@ -167,6 +167,47 @@ resume an upgrade started by Robin 0.2.x (substatus `DrainingNode`, `MovingLastS
 `RollingUpdate` without an upgrade record): it stops without touching the cluster and logs that
 the previous Robin image must finish it first.
 
+## An upgrade that cannot start
+
+Robin applies the `RedkeyConfig`s one at a time, and a configuration that is `InProgress` holds back the ones behind it,
+the one that corrects it included. An upgrade to an image that cannot be pulled never completes: the extra pods of the
+Rolling N+1 never become Ready, the `Redkey` stays in `Upgrading` (`AddingExtraNode`), and the
+[`Progressing` condition](../redkey-cluster-status.md#progressing-condition) turns `False` with the reason `NoProgress` after one
+hour. Robin never abandons an operation because it takes long: there is no timeout that fits a large upgrade and a typo in
+an image tag. The owner of the cluster, who knows that the operation is stuck, can ask for the next change to be
+**forced** with the annotation `redkey.inditex.dev/config-force-apply: "true"` on the `Redkey`, in the same update as the
+correction (see [An upgrade does not start](troubleshooting.md#an-upgrade-does-not-start-upgrading-for-ever) for the commands and
+[Forced configurations](../architecture.md#forced-configurations) for the annotations).
+
+Robin replaces the configuration in progress with the forced one **only when abandoning it is safe**:
+
+| State of the upgrade in progress | The forced configuration |
+|---|---|
+| A Rolling N+1 that is still adding its extra pods (substatus empty or `AddingExtraNode`), whose extra pods are not all Ready, with no step recorded and the topology (`primaries`, `replicasPerPrimary`) of the last applied configuration | **Replaces it.** Robin undoes the upgrade and applies the forced configuration |
+| The upgrade has started to move shards (`SyncingReplicas`, `FailingOver`, `RollingUpdate`, `ReleasingExtraNodes`, `RemovingExtraNode`) | **Waits** for the upgrade to finish |
+| The extra pods are all Ready (they may already be part of the cluster), a step is recorded in `<cluster>-upgrade-state`, or the topology differs from the applied configuration | **Waits** |
+| A fast upgrade (ephemeral, no replicas, `purgeKeysOnRebalance: true`), a scale-up or a scale-down, or there is no applied configuration to go back to | **Waits** |
+
+The first row is safe because Robin meets the extra pods into the cluster only once every one of them is Ready: while one is
+not, nothing has changed in the cluster itself, only the ConfigMap, the pod template, the Service and the size of the
+StatefulSet. To undo it, Robin puts the ConfigMap, the pod template, the Service and the PodDisruptionBudget back as the last
+applied configuration left them, scales the StatefulSet back to its size (which removes the extra pods) and deletes the
+upgrade record. Every step is idempotent and runs **before** the configurations are marked `Superseded`, so a failure in the
+middle is retried from the start. The configuration in progress and the ones that have not started between it and the forced
+one are `Superseded` (each `RedkeyConfig` is a complete snapshot of the desired state), and the forced one is applied the
+usual way: the same image as the last applied configuration is applied at once, and another image starts a new upgrade.
+
+The pods that serve are not touched. A forced configuration that waits is applied when the one in progress finishes. Robin
+logs why it waits every time the reason changes (`The forced configuration cannot replace the one that is in progress`), and
+the message of `Progressing`, once the threshold has passed, says it too. The mark is one-shot: the operator removes the
+annotation from the `Redkey` when it creates the configuration, so it forces that change and no other, and it is
+meant for an imperative `kubectl patch` on a stuck cluster, not for a manifest that a GitOps tool or `helm upgrade` applies
+again (it would force every change).
+
+Scaling to zero has its own escape and needs no mark: a pending scale to zero replaces a configuration in progress that
+cannot complete, when scaling down discards the data anyway (an ephemeral cluster, or `deletePVC: true`), see
+[Scaling](scaling.md#scale-to-zero).
+
 ## Data safety and HA guarantees
 
 - **Synced before relied upon** — a reserve pod takes part in a failover only once it reports
@@ -270,7 +311,7 @@ ConfigMap. Robin logs every step and action with the pods involved, and the reas
 
 - Every step is recorded before it acts and every action is idempotent — if Robin restarts mid-upgrade, it resumes the recorded step (see [Resuming an upgrade](#resuming-an-upgrade))
 - Failed actions (a failover that does not complete, an unreachable pod) are retried on the next reconcile interval
-- If a pod fails to become Ready, Robin waits and retries indefinitely
+- If a pod fails to become Ready, Robin waits and retries indefinitely. It reports it with the `Progressing` condition and, for an upgrade that has not moved any data, a forced configuration gets the cluster out (see [An upgrade that cannot start](#an-upgrade-that-cannot-start))
 - `CLUSTER CHECK` at the end validates the cluster is healthy before marking Ready
 
 ## Example: Upgrading Redis Image
