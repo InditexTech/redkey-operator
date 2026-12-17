@@ -72,6 +72,9 @@ type ClusterOptions struct {
 
 	// Persistent makes the cluster non-ephemeral, with a PVC per node.
 	Persistent bool
+	// RetainPVCs keeps the PVCs of the nodes that are removed (the temporary ones of an upgrade included),
+	// which is the default of the product. The chaos clusters delete them unless it is set.
+	RetainPVCs bool
 	// Config overrides the Redis configuration (defaultRedisConfig when empty).
 	Config string
 	// RedisResources overrides the Redis container resources (defaultRedisResources when nil).
@@ -164,6 +167,10 @@ func (o ClusterOptions) BuildRedkey() *redkeyv1beta1.Redkey {
 	if o.Persistent {
 		cluster.Spec.Storage = replicatedStorage
 		cluster.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	}
+	if o.RetainPVCs {
+		cluster.Spec.DeletePVC = ptr.To(false)
+		cluster.Spec.DeletePVCOnScaleDown = ptr.To(false)
 	}
 	if o.StatefulSetOverride != nil {
 		cluster.Spec.Override = &redkeyv1beta1.RedkeyOverrideSpec{StatefulSet: o.StatefulSetOverride}
