@@ -125,13 +125,17 @@ var (
 	}
 	// LimitsSoakOperation is for an operation of the soak, whose faults are drawn from every kind,
 	// abrupt ones included: some of them (a primary restarted in its pod, a partition) fail many more
-	// writes than a deletion does.
+	// writes than a deletion does. The failed writes in a row are 24: a write to a node that does not
+	// answer blocks for 5 s and one that is answered with CLUSTERDOWN fails at once, so a gap of two
+	// steps of 5 s (two primaries lost close together) can be followed by a dozen fast failures before a
+	// write succeeds, which makes the streak a count of attempts and not a measure of time (#193).
 	LimitsSoakOperation = ClientLimits{
-		Gap: 3, FailedBase: 24, FailedPerFault: 80, Streak: 12,
+		Gap: 3, FailedBase: 24, FailedPerFault: 80, Streak: 24,
 		Recovery: RecoveryBounds{Back: 21, Waited: 12, Exposure: 21},
 	}
-	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
-	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 12}
+	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction. Its streak is
+	// the longest of any operation of the soak, so it is the one of LimitsSoakOperation.
+	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 24}
 
 	// A cluster without replicas has no failover: while a primary is lost (a pod that is deleted, killed,
 	// restarted or cut off from the cluster) the shard has no node, and with the default
