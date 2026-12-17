@@ -1,0 +1,31 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_9d5594cf60ad2b 14
+  s_00d6d1a4b466b8::t_614d0a71dd4594 37
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_1ac91cb75d1e00 184-187
+docs/operator-guide/upgrade.md
+  s_00d6d1a4b466b8::t_bc7f80daef56d7 314
+  s_00d6d1a4b466b8::t_83beae94dfe173 170-210
+docs/operator-guide/troubleshooting.md
+  s_00d6d1a4b466b8::t_34e7e78d35746e 69-125,128-159
+  s_00d6d1a4b466b8::t_7e3c3514cee04b 126-127
+docs/architecture.md
+  s_00d6d1a4b466b8::t_ec1dfe8395e0da 240
+  s_00d6d1a4b466b8::t_56323cb816876d 235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "de40b3b54a2d2f1f92733d0a5d68b6e698bf96a1",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
