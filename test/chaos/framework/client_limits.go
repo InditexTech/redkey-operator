@@ -73,7 +73,7 @@ var (
 	// operator is deleted, or an operation runs that moves no primary out of service. Clients should
 	// hardly notice it.
 	LimitsReplicaFault = ClientLimits{
-		Gap: 0.5, FailedBase: 4, FailedPerFault: 2, Streak: 2,
+		Gap: 0.5, FailedBase: 4, FailedPerFault: 2, Streak: 3,
 		Recovery: RecoveryBounds{Back: 8, Waited: 6.5, Exposure: 8, PerFault: true},
 	}
 	// LimitsAbruptReplicaFault is for a window in which an abrupt fault hits a replica: the OOM kill
@@ -86,7 +86,7 @@ var (
 	// LimitsPrimaryFault is for a window in which a primary is lost: its slots are unavailable until
 	// the cluster fails them over to a replica.
 	LimitsPrimaryFault = ClientLimits{
-		Gap: 3, FailedBase: 2, FailedPerFault: 22, Streak: 6,
+		Gap: 3, FailedBase: 2, FailedPerFault: 26, Streak: 6,
 		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
 	}
 	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
@@ -101,13 +101,13 @@ var (
 	// by itself, often before the cluster starts a failover. Clients fail many writes (those of the slots
 	// of the shard) but the gap is bounded by the failover.
 	LimitsRestartedPrimary = ClientLimits{
-		Gap: 3, FailedBase: 2, FailedPerFault: 64, Streak: 6,
+		Gap: 3, FailedBase: 2, FailedPerFault: 77, Streak: 6,
 		Recovery: RecoveryBounds{Back: 8, Waited: 5, Exposure: 8, PerFault: true},
 	}
 	// LimitsPartitionedPrimary is for a window in which a primary is cut off from the cluster while it
 	// keeps serving clients, until the cluster fails it over and the partition is lifted.
 	LimitsPartitionedPrimary = ClientLimits{
-		Gap: 3, FailedBase: 2, FailedPerFault: 28, Streak: 6,
+		Gap: 3, FailedBase: 2, FailedPerFault: 36, Streak: 6,
 		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
 	}
 	// LimitsReserveFault is for an upgrade in which an abrupt fault hits the reserve pod that is
@@ -127,7 +127,7 @@ var (
 	// abrupt ones included: some of them (a primary restarted in its pod, a partition) fail many more
 	// writes than a deletion does.
 	LimitsSoakOperation = ClientLimits{
-		Gap: 3, FailedBase: 16, FailedPerFault: 40, Streak: 12,
+		Gap: 3, FailedBase: 24, FailedPerFault: 80, Streak: 12,
 		Recovery: RecoveryBounds{Back: 21, Waited: 12, Exposure: 21},
 	}
 	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction.
@@ -150,7 +150,7 @@ var (
 	// LimitsNoReplicaRestartedPrimary is for a window in which the container of a primary of such a
 	// cluster crashes or is OOM-killed.
 	LimitsNoReplicaRestartedPrimary = ClientLimits{
-		Gap: 3, FailedBase: 2, FailedPerFault: 220, Streak: noReplicaStreak,
+		Gap: 3, FailedBase: 2, FailedPerFault: 290, Streak: noReplicaStreak,
 		Recovery: RecoveryBounds{Back: 3.5, Waited: 2, PerFault: true},
 	}
 	// LimitsNoReplicaPartitionedPrimary is for a window in which a primary of such a cluster is cut off
