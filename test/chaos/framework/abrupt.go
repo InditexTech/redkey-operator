@@ -83,6 +83,33 @@ func RedisRestarts(ctx context.Context, clientset kubernetes.Interface, namespac
 	return st.RestartCount, nil
 }
 
+// RestartBackoffReset is how long a container has to run without crashing for the kubelet to forget the back-off of
+// its restarts: the delay of each restart of the same container doubles, from 10 s to 5 min, until then.
+const RestartBackoffReset = 10 * time.Minute
+
+// AvoidRestartBackoff returns kind, unless it restarts the Redis container in place (a crash or an OOM kill) and the
+// kubelet is still backing off the restarts of that container (see RestartBackoffActive): then it returns a kill
+// without grace, which recreates the pod and so starts with no back-off (redkey-operator#199).
+func AvoidRestartBackoff(kind AbruptKind, st *corev1.ContainerStatus, now time.Time) AbruptKind {
+	if (kind == AbruptCrash || kind == AbruptOOM) && RestartBackoffActive(st, RestartBackoffReset, now) {
+		return AbruptKill
+	}
+	return kind
+}
+
+// RestartBackoffActive reports whether the kubelet is still backing off the restarts of a container: it was restarted
+// before, and either it is not running (it is being restarted) or its current run is younger than reset. The next
+// crash of such a container takes the delay that the previous ones built up to be restarted.
+func RestartBackoffActive(st *corev1.ContainerStatus, reset time.Duration, now time.Time) bool {
+	if st == nil || st.RestartCount == 0 {
+		return false
+	}
+	if running := st.State.Running; running != nil {
+		return now.Sub(running.StartedAt.Time) < reset
+	}
+	return true
+}
+
 // Termination is how the previous run of a container ended. Known is false when the kubelet restarted
 // the container but did not report how the previous run ended, which it sometimes does not.
 type Termination struct {
