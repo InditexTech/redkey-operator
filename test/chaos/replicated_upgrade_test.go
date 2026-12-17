@@ -40,6 +40,13 @@ func (fx *replicatedFixture) startUpgrade() (int, *e2e.UpgradeRecorder) {
 
 // startUpgradeTo is startUpgrade to the given image.
 func (fx *replicatedFixture) startUpgradeTo(image string) (int, *e2e.UpgradeRecorder) {
+	return fx.startUpgradeWith(image, nil)
+}
+
+// startUpgradeWith is startUpgradeTo with another change to the Redkey, made in the same update.
+func (fx *replicatedFixture) startUpgradeWith(
+	image string, mutate func(*redkeyv1beta1.Redkey),
+) (int, *e2e.UpgradeRecorder) {
 	configs, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
 	Expect(err).NotTo(HaveOccurred())
 	previous := 0
@@ -51,6 +58,9 @@ func (fx *replicatedFixture) startUpgradeTo(image string) (int, *e2e.UpgradeReco
 	By(fmt.Sprintf("updating the Redis image to %s", image))
 	Expect(framework.UpdateRedkey(ctx, k8sClient, fx.ns(), clusterName, func(c *redkeyv1beta1.Redkey) {
 		c.Spec.Image = image
+		if mutate != nil {
+			mutate(c)
+		}
 	})).To(Succeed())
 
 	var sequence int
