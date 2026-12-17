@@ -139,7 +139,7 @@ var _ = Describe("Chaos with replicas: scale-down 4 to 3 primaries (ephemeral, 1
 					limits := framework.LimitsOperation
 					if kind == framework.AbruptCrash {
 						// The pod is recreated, which costs a failover, and the scale-down goes on after it.
-						limits = abruptLimits(kind, true).WithRecovery(framework.LimitsOperation.Recovery)
+						limits = abruptLimits(kind, true).WithRecovery(framework.RecoveryScaleDownWithCrash)
 					}
 					fx.checkProbe("scale-down with "+abruptDesc(kind, true), start, time.Now(), limits, 1)
 					fx.finish()

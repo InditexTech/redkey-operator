@@ -75,6 +75,11 @@ func (l ClientLimits) WithRecovery(r RecoveryBounds) ClientLimits {
 	return l
 }
 
+// RecoveryScaleDownWithCrash are the bounds of a scale-down in which a primary of a kept shard crashes: the pod is
+// recreated and the scale-down goes on after it, and the cluster took from 2 min to 3 min 44 s to be Ready in the
+// runs of a hosted runner, so it has bounds of its own and not those of an operation.
+var RecoveryScaleDownWithCrash = RecoveryBounds{Back: 25, Waited: 25, Exposure: 25}
+
 // RecoveryMeasure is what a window took to recover. A zero Back or Exposure is a measure that the window
 // does not have: it had no fault, or the cluster has no replicas.
 type RecoveryMeasure struct {
