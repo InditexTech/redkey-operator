@@ -187,6 +187,7 @@ is bounded instead by the client limits: the specs log what the probe saw (`PROB
 | `scale-up` | **3→4 primaries, 1 replica.** The migrations are held in progress and a replica, and in another case the *source primary* of a migration, is deleted. Redis fails the source over to its replica and the orphaned migration completes against it. |
 | `replicas` | **1→2→1 replicas per primary.** Robin is restarted while a new replica synchronizes; when the number goes back to 1 every shard must keep one synchronized replica, not only the right number of pods. |
 | `upgrade` | **Rolling N+1 upgrade.** A reserve pod deleted while it synchronizes (ephemeral), and Robin restarted in the final handover of the shard served by the extra pods (persistent). The recorded partition never increases, the extra pods are added once, the upgrade record ConfigMap is gone at the end, and the slot ranges and keys are unchanged. |
+| `forced` | **A forced configuration recovers an upgrade that cannot start** (3×1, `replicated, upgrade, forced`). The upgrade is to an image that does not exist, so its extra pods stay in `ImagePullBackOff` and it stays in `Upgrading/AddingExtraNode`; the next change is sent with `redkey.inditex.dev/config-force-apply` in the same update (redkey-robin#42, redkey-operator#186). Five specs: the **original image** (ephemeral and persistent: the stuck config is `Superseded`, the forced one carries `config-forced` and is `Applied`, the StatefulSet is back to its size and image, no pod that served was restarted (same UIDs), the annotation is gone from the `Redkey`, and every control key and every write the probe saw acknowledged is in the cluster); **another valid image** (ephemeral and persistent: the undo is followed by an upgrade that runs to the end with the usual checks, and a persistent cluster reuses the PVCs the extra pods left, which are retained as in the product defaults); and **an upgrade that has moved shards** (ephemeral): a change forced while it synchronizes must wait, the upgrade is never `Superseded`, and the forced configuration starts after it ends. The spec does not wait for the `NoProgress` report: forcing does not depend on it, and the threshold is one hour by default. |
 | `abrupt` | **Abrupt faults** (see below): a crash, a pod killed without grace, an OOM kill and a network partition, on a Ready cluster, during a scale-up, a scale-down and an upgrade. |
 | `soak` | **Soak** (see below). |
 | `drain` | **Node drains** (see below). |
@@ -267,6 +268,7 @@ recovery with the limits of that kind of window:
 | A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 36 per fault | 6 |
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
+| An upgrade or a change of the topology with no fault; the `forced` specs have a window of two operations (the undo of an upgrade that cannot start and the upgrade after it, or two upgrades in a row) and count one fault | 3 node timeouts | 8, plus 8 per fault | 6 |
 | An operation of the soak with faults injected while it runs | 3 node timeouts | 24, plus 80 per fault | 24 |
 | A whole soak | 3 node timeouts | 2.2 % of the writes | 24 |
 
@@ -325,6 +327,9 @@ with the values below, which are the worst seen on the hosted runners (all the r
 | A primary whose container crashes or is OOM-killed | 5.2 s | 46 | 4 |
 | A primary cut off from the cluster | 0.3 s | 22 | 4 |
 | An upgrade with an abrupt fault on the reserve pod | 2.1 s | 3 | 1 |
+| The recovery of an upgrade that cannot start (`forced`, the undo: no pod that serves is touched; Kind) | 0.1 s | 0 | 0 |
+| A forced upgrade after an upgrade that cannot start (`forced`; Kind) | 0.2 s | 4 | 1 |
+| An upgrade and the forced change that waited for it (`forced`, two upgrades in a row; Kind) | 0.2 s | 4 | 1 |
 
 When the output reports `LIMITS <window>: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6`, it shows
 how much of each limit that window used.

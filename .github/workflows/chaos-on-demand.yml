@@ -39,7 +39,7 @@ on:
         options: [full, smoke, soak, drain, bigdata]
         default: full
       label:
-        description: "Optional Ginkgo label filter that narrows the level (level AND label), combinable with && || ! and (). Empty runs the level as it is. Labels: smoke (representative specs), replicated (clusters with replicas), load (older scenarios, clusters without replicas), abrupt, upgrade, ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, purge, nopurge, topology, bigdata (large dataset, which only level bigdata runs); chaos is every spec"
+        description: "Optional Ginkgo label filter that narrows the level (level AND label), combinable with && || ! and (). Empty runs the level as it is. Labels: smoke (representative specs), replicated (clusters with replicas), load (older scenarios, clusters without replicas), abrupt, upgrade, forced (a forced configuration that recovers an upgrade that cannot start), ready, scale-up, scale-down, replicas, soak, drain, persistent, r2, purge, nopurge, topology, bigdata (large dataset, which only level bigdata runs); chaos is every spec"
         type: string
         default: ''
       bigdata-mib:

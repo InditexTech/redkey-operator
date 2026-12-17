@@ -32,9 +32,14 @@ func upgradeImage() string {
 	return "redis:8.10-alpine"
 }
 
-// startUpgrade changes the Redis image and returns the sequence of the config that applies it, with
-// a recorder of the status changes.
+// startUpgrade changes the Redis image to the one the specs upgrade to and returns the sequence of the
+// config that applies it, with a recorder of the status changes.
 func (fx *replicatedFixture) startUpgrade() (int, *e2e.UpgradeRecorder) {
+	return fx.startUpgradeTo(upgradeImage())
+}
+
+// startUpgradeTo is startUpgrade to the given image.
+func (fx *replicatedFixture) startUpgradeTo(image string) (int, *e2e.UpgradeRecorder) {
 	configs, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
 	Expect(err).NotTo(HaveOccurred())
 	previous := 0
@@ -43,9 +48,9 @@ func (fx *replicatedFixture) startUpgrade() (int, *e2e.UpgradeRecorder) {
 	}
 
 	recorder := e2e.StartUpgradeRecorder(k8sClient, fx.ns(), clusterName, 250*time.Millisecond)
-	By(fmt.Sprintf("updating the Redis image to %s", upgradeImage()))
+	By(fmt.Sprintf("updating the Redis image to %s", image))
 	Expect(framework.UpdateRedkey(ctx, k8sClient, fx.ns(), clusterName, func(c *redkeyv1beta1.Redkey) {
-		c.Spec.Image = upgradeImage()
+		c.Spec.Image = image
 	})).To(Succeed())
 
 	var sequence int

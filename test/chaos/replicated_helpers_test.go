@@ -14,6 +14,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -82,6 +83,11 @@ type replicatedFixture struct {
 	// logOnly makes checkProbe log what the client probe saw without comparing it with the client limits,
 	// which were calibrated with the regular dataset (see the bigdata variant).
 	logOnly bool
+	// podsKeepRevision makes the topology checks expect the pods on the revision the StatefulSet started the
+	// window with and not on its update revision: the undo of an upgrade that could not start restores the
+	// template without rolling the pods, and its revision is not the one of the pods (it carries the
+	// config-checksum annotation that the template of a cluster that was never upgraded does not).
+	podsKeepRevision bool
 	// partitionChecked and partitionOK record whether the pods can be partitioned (partitionPossible).
 	partitionChecked bool
 	partitionOK      bool
@@ -201,6 +207,7 @@ func (fx *replicatedFixture) waitRecovered(what string) {
 	Eventually(func(g Gomega) {
 		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
 		g.Expect(err).NotTo(HaveOccurred())
+		fx.expectPodsRevision(t)
 		g.Expect(t.Verify(fx.primaries, fx.replicas)).To(Succeed(), "topology: %s", t)
 		// The slots of a lost primary of a lossy cluster are covered again by another node.
 		if fx.ranges != nil && !fx.lossy {
@@ -1091,4 +1098,17 @@ func (fx *replicatedFixture) expectAckedWrites() {
 	GinkgoWriter.Printf("ACKED: %d writes acknowledged, %d missing\n", len(res.Acked), len(lost))
 	Expect(lost).To(BeEmpty(), "%d of the %d acknowledged writes are not in the cluster:\n%s", len(lost), len(res.Acked),
 		framework.DescribeLostWrites(framework.ProbeKeyPrefix, lost, res.AckTimes()))
+}
+
+// expectPodsRevision makes the topology expect the pods on the revision that the StatefulSet started the window with
+// when podsKeepRevision is set (see there): it replaces the update revision that GetTopology read with the current one,
+// which is the revision the pods were created from while no pod is rolled.
+func (fx *replicatedFixture) expectPodsRevision(t *e2e.Topology) {
+	if !fx.podsKeepRevision {
+		return
+	}
+	sts := &appsv1.StatefulSet{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: fx.ns()}, sts); err == nil {
+		t.UpdateRevision = sts.Status.CurrentRevision
+	}
 }
