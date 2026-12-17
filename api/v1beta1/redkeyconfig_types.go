@@ -106,6 +106,21 @@ const (
 	ReasonNoProgress     = "NoProgress"  // The configuration being applied has made no progress for a while.
 )
 
+// Force mark of a configuration (redkey-robin#42). The owner of a cluster whose operation cannot complete sets
+// ConfigForceApplyAnnotation on the Redkey, together with the corrective change of the spec: the Operator marks the
+// RedkeyConfig it creates for that change with ConfigForcedAnnotation and removes the annotation from the Redkey, so
+// that the following changes are not forced. Robin decides what the mark allows. It is meant for an imperative
+// `kubectl annotate` on a stuck cluster, not for a declarative manifest, which would put it back.
+const (
+	// ConfigForceApplyAnnotation is set to "true" by the user on a Redkey to force the RedkeyConfig of its next change.
+	ConfigForceApplyAnnotation = "redkey.inditex.dev/config-force-apply"
+	// ConfigForcedAnnotation is set to "true" by the Operator on a RedkeyConfig created while the Redkey asked to force
+	// it. It stays on the RedkeyConfig as the record that the configuration was forced.
+	ConfigForcedAnnotation = "redkey.inditex.dev/config-forced"
+	// ConfigMarkValue is the only value that sets either annotation.
+	ConfigMarkValue = "true"
+)
+
 // RedkeyConfigSpec defines the desired state of RedkeyConfig.
 // This spec is immutable after creation — set by the operator, read-only for Robin.
 type RedkeyConfigSpec struct {
