@@ -726,13 +726,13 @@ func (fx *replicatedFixture) randomFaultKind(rng *rand.Rand) int {
 	}
 }
 
-// planSoakFault draws a fault for the soak, one that fits the cluster: a cluster without replicas can
-// only lose primaries.
-func (fx *replicatedFixture) planSoakFault(rng *rand.Rand) faultPlan {
+// planSoakFault draws a fault for the soak from the topology, one that fits the cluster: a cluster without
+// replicas can only lose primaries.
+func (fx *replicatedFixture) planSoakFault(rng *rand.Rand, t *e2e.Topology) faultPlan {
 	if fx.replicas == 0 {
-		return fx.planFaultNoReplicas(rng)
+		return fx.planFaultNoReplicas(rng, t)
 	}
-	return planFault(rng, fx.topology(), fx.randomFaultKind(rng))
+	return planFault(rng, t, fx.randomFaultKind(rng))
 }
 
 // planFaultNoReplicas plans a fault on a cluster without replicas, which only has primaries to lose:
@@ -740,8 +740,8 @@ func (fx *replicatedFixture) planSoakFault(rng *rand.Rand) faultPlan {
 // half abrupt (a crash, a kill without grace, an OOM kill or a partition of a primary). Without a
 // failover the shard is out of service until its pod is back, and what clients see depends on how
 // the primary was lost (see the LimitsNoReplica limits).
-func (fx *replicatedFixture) planFaultNoReplicas(rng *rand.Rand) faultPlan {
-	owners := fx.topology().SlotOwners()
+func (fx *replicatedFixture) planFaultNoReplicas(rng *rand.Rand, t *e2e.Topology) faultPlan {
+	owners := t.SlotOwners()
 	victim := owners[rng.Intn(len(owners))]
 	plan := fx.drawFaultNoReplicas(rng, victim)
 	if fx.lossy {
@@ -1027,56 +1027,20 @@ func (fx *replicatedFixture) awaitFaults(faults []injected) {
 	}
 }
 
-// everyShardRedundant reports whether every slot owner has at least one replica linked to it: the
-// condition under which a pod may be deleted without taking the last valid copy of a shard.
-func (fx *replicatedFixture) everyShardRedundant() bool {
-	t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
-	if err != nil {
-		return false
-	}
-	owners := t.SlotOwners()
-	if len(owners) == 0 {
-		return false
-	}
-	for _, owner := range owners {
-		linked := false
-		for _, r := range t.ReplicasOf(owner.Myself.ID) {
-			linked = linked || r.MasterLinkUp
-		}
-		if !linked {
-			return false
-		}
-	}
-	return true
-}
-
-// everyShardServed reports whether every pod answers, every node sees the cluster as ok and the slot
-// owners cover all the slots: the condition under which a primary may be lost in a cluster without
-// replicas, where there is no second copy to wait for and the previous fault has to be over.
-func (fx *replicatedFixture) everyShardServed() bool {
-	t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
-	if err != nil {
-		return false
-	}
-	slots := 0
-	for _, p := range t.Pods {
-		if p.ClusterState != "ok" {
-			return false
-		}
-		if p.Myself.IsPrimary() {
-			slots += p.Myself.SlotCount()
-		}
-	}
-	return slots == e2e.TotalSlots
-}
-
 // readyForFault reports whether a fault may be injected now without taking the last copy of a shard:
-// every shard has a linked replica, or, in a cluster without replicas, every shard is served.
-func (fx *replicatedFixture) readyForFault() bool {
-	if fx.replicas == 0 {
-		return fx.everyShardServed()
+// every shard has a linked replica, or, in a cluster without replicas, every shard is served. It returns
+// the topology that it checked, which the fault has to be planned from: the topology changes while an
+// operation runs (a scale-up gives its new primary slots before it has a replica), and a plan drawn from
+// a later read can name a replica that the shard does not have (redkey-operator#192).
+func (fx *replicatedFixture) readyForFault() (*e2e.Topology, bool) {
+	t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
+	if err != nil {
+		return nil, false
 	}
-	return fx.everyShardRedundant()
+	if fx.replicas == 0 {
+		return t, framework.EveryShardServed(t)
+	}
+	return t, framework.EveryShardRedundant(t)
 }
 
 // expectAckedWrites stops the client probe and requires every write that it saw acknowledged to be

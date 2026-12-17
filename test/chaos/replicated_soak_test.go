@@ -216,7 +216,7 @@ func (fx *replicatedFixture) soakLimits() framework.ClientLimits {
 func (fx *replicatedFixture) soakFaultsRound(rng *rand.Rand, stats *soakStats) {
 	for range 2 + rng.Intn(2) {
 		fx.beginWindow()
-		plan := fx.planSoakFault(rng)
+		plan := fx.planSoakFault(rng, fx.topology())
 		GinkgoWriter.Printf("SOAK fault: %s %v\n", plan.desc, plan.victims)
 		start := time.Now()
 		injected := fx.inject(plan)
@@ -311,10 +311,14 @@ func (fx *replicatedFixture) injectUntil(rng *rand.Rand, what string, done func(
 		if done() {
 			break
 		}
-		if time.Now().Before(next) || !fx.readyForFault() {
+		if time.Now().Before(next) {
 			continue
 		}
-		plan := fx.planSoakFault(rng)
+		t, ready := fx.readyForFault()
+		if !ready {
+			continue
+		}
+		plan := fx.planSoakFault(rng, t)
 		GinkgoWriter.Printf("SOAK fault during %s: %s %v\n", what, plan.desc, plan.victims)
 		fx.inject(plan)
 		fx.noteLoss(plan)
