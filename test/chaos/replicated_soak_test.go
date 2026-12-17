@@ -265,13 +265,11 @@ func (fx *replicatedFixture) soakUpgradeRound(rng *rand.Rand, stats *soakStats) 
 		image = framework.GetRedisImage()
 	}
 	stats.upgrades++
-	start := time.Now()
 	fx.operateUnderFaults("an upgrade to "+image, rng, stats, func() {
 		Expect(framework.UpdateRedkey(ctx, k8sClient, fx.ns(), clusterName, func(c *redkeyv1beta1.Redkey) {
 			c.Spec.Image = image
 		})).To(Succeed())
 	})
-	fx.upgradeSpans = append(fx.upgradeSpans, framework.TimeSpan{From: start, To: time.Now()})
 	fx.expectUpgradeDone()
 }
 

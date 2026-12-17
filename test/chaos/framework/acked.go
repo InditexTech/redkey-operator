@@ -20,30 +20,6 @@ const (
 	lostSlotRunGap = 1024
 )
 
-// TimeSpan is a span of time, both ends included.
-type TimeSpan struct {
-	From, To time.Time
-}
-
-// Contains reports whether t is in the span.
-func (s TimeSpan) Contains(t time.Time) bool {
-	return !t.Before(s.From) && !t.After(s.To)
-}
-
-// SplitLostWrites separates the key indexes of the lost writes into those that were acknowledged inside one of the
-// spans and the rest. A write whose acknowledgement time is unknown is in the rest, which is the one that is required.
-func SplitLostWrites(lost []int, ackedAt map[int]time.Time, spans []TimeSpan) (inside, outside []int) {
-	for _, i := range lost {
-		at, known := ackedAt[i]
-		if known && slices.ContainsFunc(spans, func(s TimeSpan) bool { return s.Contains(at) }) {
-			inside = append(inside, i)
-			continue
-		}
-		outside = append(outside, i)
-	}
-	return inside, outside
-}
-
 // DescribeLostWrites summarizes lost writes, one line per burst: when they were acknowledged and in which slots. The
 // slots tell which primary held them, and the time when it was hit. A write with no known acknowledgement time makes a
 // last line of its own.

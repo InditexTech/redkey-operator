@@ -5,37 +5,10 @@
 package framework
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
 )
-
-// The writes of a primary that a reserve pod replaced during an upgrade are not required, the rest are
-// (redkey-operator#177).
-func TestSplitLostWritesSeparatesTheUpgradeWindows(t *testing.T) {
-	base := time.Date(2026, 12, 16, 19, 50, 0, 0, time.UTC)
-	at := func(s float64) time.Time { return base.Add(time.Duration(s * float64(time.Second))) }
-	ackedAt := map[int]time.Time{1: at(10), 2: at(47.5), 3: at(60), 4: at(100), 5: at(130)}
-	upgrades := []TimeSpan{{From: at(3), To: at(130)}, {From: at(200), To: at(300)}}
-
-	inside, outside := SplitLostWrites([]int{1, 2, 3, 4, 5, 6}, ackedAt, upgrades[:1])
-	if want := []int{1, 2, 3, 4, 5}; !slices.Equal(inside, want) {
-		t.Errorf("inside = %v, want %v: the span includes both of its ends", inside, want)
-	}
-	if want := []int{6}; !slices.Equal(outside, want) {
-		t.Errorf("outside = %v, want %v: a write with no known time is required", outside, want)
-	}
-
-	spans := []TimeSpan{{From: at(50), To: at(70)}, {From: at(99), To: at(101)}}
-	inside, outside = SplitLostWrites([]int{1, 2, 4}, ackedAt, spans)
-	if want := []int{4}; !slices.Equal(inside, want) {
-		t.Errorf("inside = %v, want %v", inside, want)
-	}
-	if want := []int{1, 2}; !slices.Equal(outside, want) {
-		t.Errorf("outside = %v, want %v", outside, want)
-	}
-}
 
 func TestDescribeLostWritesGroupsBurstsAndSlots(t *testing.T) {
 	base := time.Date(2026, 12, 16, 19, 50, 47, 0, time.UTC)
