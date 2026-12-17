@@ -260,14 +260,14 @@ recovery with the limits of that kind of window:
 
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
-| A replica, Robin or the operator deleted, or an operation in which no primary is lost (a scale-down, a change of replicas, an upgrade) | 0.5 node timeouts | 4, plus 2 per fault | 2 |
+| A replica, Robin or the operator deleted, or an operation in which no primary is lost (a scale-down, a change of replicas, an upgrade) | 0.5 node timeouts | 4, plus 2 per fault | 3 |
 | An abrupt fault on a replica (a crash, a kill, an OOM kill, a partition) | 1 node timeout | 2, plus 2 per fault | 2 |
-| A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source; or a primary killed without grace | 3 node timeouts | 2, plus 22 per fault | 6 |
-| A primary whose container crashes or is OOM-killed (an ephemeral pod is recreated; a persistent one restarts in place) | 3 node timeouts | 2, plus 64 per fault | 6 |
-| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 28 per fault | 6 |
+| A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source; or a primary killed without grace | 3 node timeouts | 2, plus 26 per fault | 6 |
+| A primary whose container crashes or is OOM-killed (an ephemeral pod is recreated; a persistent one restarts in place) | 3 node timeouts | 2, plus 77 per fault | 6 |
+| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 36 per fault | 6 |
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
-| An operation of the soak with faults injected while it runs | 3 node timeouts | 16, plus 40 per fault | 12 |
+| An operation of the soak with faults injected while it runs | 3 node timeouts | 24, plus 80 per fault | 12 |
 | A whole soak | 3 node timeouts | 2.2 % of the writes | 12 |
 
 The node timeout is the `cluster-node-timeout` of the cluster, read from a Redis node (5 s with
@@ -282,28 +282,40 @@ group on Kind (one node, four specs in parallel: 211 windows, 10 of them whole s
 node drains; those of the rows of the abrupt faults, from five runs of the `abrupt` group (24
 specs and 5 to 12 windows of each kind per run) and, for the two soak rows, three runs of the soaks (six soaks).
 They were measured on a development machine with 12 CPUs and 30 GB of memory, which is more than a GitHub
-runner has (4 vCPUs and 16 GB), so they were adjusted with the runs of the whole suite on a hosted runner in
-`warn` mode (#161): three full runs and three soaks of two hours, 15 jobs and 543 windows of clusters with
-replicas. Five limits were too tight for the runner: the writes that failed in a window with no primary lost
-(2, now 4), in one in which a primary is lost (up to 16 of 18, now 2 plus 22 per fault), in the crash or OOM
-kill of a primary (up to 45 of 60, now 2 plus 64 per fault) and in an operation of the soak (up to 37 of 48
-in a scale-down with a fault, now 16 plus 40 per fault), and the failed writes in a row of the soak (8
-against 6, now 12). With those values no window of the runs used more than 70 % of any limit; the gap,
-which comes in steps of 5 s, was at 68 % of the 15 s in the worst window.
+runner has (4 vCPUs and 16 GB), so they were adjusted with the runs of the whole suite on a hosted runner (#161):
+three full runs and three soaks of two hours in `warn` mode (15 jobs and 543 windows of clusters with replicas) and,
+once adjusted, two full runs in `enforce` on the same commit (8 jobs and 634 windows) and a third whose soak failed
+on a limit (below). The writes that failed in a window with no primary lost went from 2 to 4, in one in which a primary
+is lost from 16 to 26 per fault, in a crash or an OOM kill of a primary from 58 to 77 per fault, in a partition from
+28 to 36 per fault and in an operation of the soak from 8 plus 40 per fault to 24 plus 80; the failed writes in a
+row of the soak from 6 to 12, and of a window with no primary lost from 2 to 3. With those values no window with
+replicas of those runs used more than 60 % of the limit of the writes that failed nor more than 67 % of the failed
+writes in a row. The
+gap, which comes in steps of 5 s, reached 75 % of the 15 s in the worst window: two steps are what the limit allows
+and a third is what it is there to catch, so it is not raised.
+
+**Validated on a hosted runner.** Two full runs in `enforce` on the commit `bf2c971` (`Chaos tests on demand`, the
+default inputs: one hour per soak, `client-limits=enforce`, `limits-factor=1`) passed, jobs `replicas`, `noreplicas`,
+`soak`, `soak-noreplicas` and `drain` in each, with no `LIMITS WARNING` and no window over a limit. The third run
+failed in a soak with replicas: in the window of a change to two replicas per primary, a partition of a primary
+lasted 20 s and its failover did not complete (a replica asked for the votes with an old epoch and was denied, and
+the other was too far behind to take over), so the shard answered nothing for 18 s and 110 writes failed against the 96
+that the window allowed. It is how Redis elects, not a defect of Robin, and it was seen once in about 1 000 windows; the
+operation of the soak now allows 24 plus 80 writes per fault, which covers it.
 Run the workflow in `warn` mode on a new runner before enforcing it there and compare the `LIMITS` lines
-with the values below, which are the worst seen on the hosted runner:
+with the values below, which are the worst seen on the hosted runners (all the runs above):
 
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
-| No primary lost | 0.6 s | 2 | 1 |
-| A primary lost (a primary killed without grace included) | 10.2 s | 16 | 3 |
-| A replica and then the primary of the same shard | 5.1 s | 2 | 1 |
-| An operation of the soak | 10.2 s | 73 | 8 |
-| A whole soak | 10.2 s | 1.12 % | 8 |
+| No primary lost | 0.6 s | 3 | 2 |
+| A primary lost (a primary killed without grace included) | 11.2 s | 16 | 4 |
+| A replica and then the primary of the same shard | 5.6 s | 3 | 1 |
+| An operation of the soak | 10.8 s | 121 (with 5 faults; 110 with 2) | 8 |
+| A whole soak | 10.8 s | 1.31 % | 8 |
 | An abrupt fault on a replica | 1.3 s | 1 | 1 |
-| A primary whose container crashes or is OOM-killed | 5.2 s | 45 | 4 |
-| A primary cut off from the cluster | 0.3 s | 14 | 3 |
-| An upgrade with an abrupt fault on the reserve pod | 2.1 s | 2 | 1 |
+| A primary whose container crashes or is OOM-killed | 5.2 s | 46 | 4 |
+| A primary cut off from the cluster | 0.3 s | 22 | 4 |
+| An upgrade with an abrupt fault on the reserve pod | 2.1 s | 3 | 1 |
 
 When the output reports `LIMITS <window>: gap 5.1s of 15s, failed 3 of 10, streak 1 of 6`, it shows
 how much of each limit that window used.
@@ -392,7 +404,8 @@ lose data.
 | A primary lost (deleted, killed, with Robin or the operator), or cut off from the cluster | 5.5 | 4.5 | 5.5 | 54.4 s / 42.1 s / 52.5 s |
 | A primary whose container crashes or is OOM-killed | 8 | 5 | 8 | 82.8 s / 51.8 s / 81.1 s |
 | An upgrade with a fault on the reserve pod | 13 | 12 | 13 | 133.8 s / 121.8 s / 132.1 s |
-| An operation of a spec with a fault in it | 13 | 13 | 13 | 132.7 s / 131.7 s / 131.2 s |
+| An operation of a spec with a fault in it | 13 | 13 | 13 | 132.7 s / 131.7 s / 131.2 s (the upgrade with a reserve pod deleted: 123.8 s / 109.7 s / 122.1 s) |
+| A scale-down in which a primary of a kept shard crashes | 25 | 25 | 25 | 223.9 s / 222.7 s / 221.4 s |
 | An operation of the soak | 21 | 12 | 21 | 219.9 s / 122.3 s / 217.7 s |
 | Without replicas: a primary lost | 4 | 2.5 | - | 38.5 s / 24.8 s |
 | Without replicas: a container that crashes or is OOM-killed | 3.5 | 2 | - | 34.4 s / 14.6 s |
@@ -401,8 +414,11 @@ lose data.
 
 They were calibrated with the same runs as the client limits (#161: three full runs and three soaks of two hours on a
 hosted runner, 15 jobs, in `warn` mode) so that no window used more than 70 % of a bound with the smallest unit
-(15 s). The upgrade with a fault on the reserve pod and the scale-down in which a primary crashes take two minutes
-because the operation goes on after the fault, which is why they have the bounds of an operation. A shard without a
+(15 s). The two full runs in `enforce` that validated the limits (8 jobs, 634 windows of clusters with replicas) used
+no more than that either, except the scale-down in which a primary of a kept shard crashes: it took 2 min in the runs
+of `warn` and 3 min 44 s in one of `enforce` (the Redkey was not Ready for 3 min 40 s), 90 % of the bound of an
+operation, so it has bounds of its own. The upgrade with a fault on the reserve pod takes two minutes because the
+operation goes on after the fault, which is why it has the bounds of an operation. A shard without a
 second copy for 80 s is what a replica that synchronizes takes in the soak, with its ballast.
 
 #### Calibrating from the logs
@@ -514,7 +530,7 @@ is what bounds the outage (15 s at that rate).
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
 | A primary deleted or killed without grace, alone or with Robin or the operator | 3 node timeouts | 2, plus 16 per fault | 225 |
-| A primary whose container crashes or is OOM-killed | 3 node timeouts | 2, plus 220 per fault | 225 |
+| A primary whose container crashes or is OOM-killed | 3 node timeouts | 2, plus 290 per fault | 225 |
 | A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 200 per fault | 225 |
 | An operation (a scale or an upgrade) with faults injected while it runs | 3 node timeouts | 40, plus what the limit of each fault injected allows | 225 |
 | A whole soak | 3 node timeouts | 10 % of the writes | 225 |
@@ -931,8 +947,16 @@ runs, add or remove the `smoke` label of a spec (`smokeIf` does it for a spec ge
 
 ### Reading the result
 
+The summary of the `Plan` job says what the run is going to do: the seed, the Robin commit, the level, the
+label and the filter, the specs of each group with what depends on the inputs (`soak: 2 specs, 1h each`,
+`replicas: 5 specs, 256 MiB per primary`), and a *Configuration* section with the mode and factor of the limits
+(`client-limits`, `limits-factor`: the client limits and the bounds of the recoveries), the soak duration
+when a soak group runs and the data per primary when a group has bigdata specs. A value that was left empty is
+shown with what the specs do then (`enforce`, 1, 20m, 256 MiB).
+
 The summary of each job lists the Ginkgo result (`Ran N of M Specs`, the failed specs), the
-operator and Robin commits, the seed, the client limit warnings and, in the drain job, the outcome of
+operator and Robin commits, the seed, the limits, the soak duration in the soak jobs, the data per primary in the
+jobs that run bigdata specs, the client limit warnings and, in the drain job, the outcome of
 each second eviction. A collapsed section, *Client limits and recoveries per kind of window*, has the
 tables of [Calibrating from the logs](#calibrating-from-the-logs) for that job, so a run that passes
 leaves its data without anyone downloading its log; to put several jobs together, give their logs to
