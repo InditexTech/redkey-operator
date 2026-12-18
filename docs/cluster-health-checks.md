@@ -15,7 +15,7 @@ Each reconciliation cycle produces a health report with the following checks:
 | Check | Description |
 |-------|-------------|
 | **MembershipOK** | All expected pod IPs are known to the cluster, and no stale nodes remain |
-| **SlotsCoveredOK** | All 16384 hash slots are assigned to primaries |
+| **SlotsCoveredOK** | All 16384 hash slots are assigned to primaries that serve them: a slot whose owner is flagged `fail`, `fail?` (suspected) or `noaddr` is not covered, because Redis keeps the slots of a node that is gone assigned to it |
 | **ReplicaSpreadOK** | Correct number of primaries and replicas; each primary has the expected replica count; no orphan or chained replicas |
 | **ReplicaLinksOK** | Every replica has its link to its primary up (`master_link_status:up`), so it holds a complete copy of its shard. `ReplicaSpreadOK` only checks that replicas are attached to the right primaries |
 | **BalancedOK** | Slot distribution across primaries is balanced (no node deviates >2% from ideal) |

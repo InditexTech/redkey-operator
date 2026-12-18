@@ -115,7 +115,7 @@ conditions on each `RedkeyConfig`, which the Operator aggregates onto the `Redke
 |-----------|--------------|
 | `Healthy` | Rollup — every health check below passed |
 | `MembershipHealthy` | All nodes agree on a consistent membership |
-| `SlotsCovered` | All 16384 hash slots are assigned |
+| `SlotsCovered` | All 16384 hash slots are assigned to primaries that serve them. A slot whose owner is flagged `fail`, `fail?` or `noaddr` is not covered: Redis keeps the slots of a node that is gone assigned to it, and `cluster_state` counts those of a suspected node as served. When it is `False`, the message says which slots no primary owns and which primaries own slots that are not served (up to three, with their address and whether they are a pod of the cluster), and, for a node of a persistent cluster whose pod is gone, how to bring it back: Robin keeps its slots until it returns with its data |
 | `SlotsBalanced` | Slots are evenly distributed across primaries |
 | `ReplicasBalanced` | Replicas are correctly spread across primaries |
 | `ReplicasLinked` | Every replica has its link to its primary up, that is, holds a complete copy of its shard. It is `False` while a replica loads its first synchronization and when a replica never reconnects, so a shard whose replica is not linked is not reported as healthy |
@@ -132,7 +132,7 @@ Once a cluster has been [scaled to zero](operator-guide/scaling.md#scale-to-zero
 condition is `Unknown` with reason `ScaledToZero`: there is no data plane to check, and any previous
 observation, positive or negative, no longer applies. `Unknown` here does not indicate a failed
 shutdown. The conditions are not set to `True` either, because that would change their meaning
-(e.g. `SlotsCovered=True` means that all slots are assigned); that the desired state is satisfied is
+(e.g. `SlotsCovered=True` means that every slot is served by a primary); that the desired state is satisfied is
 already expressed by `Ready`.
 
 ### Lifecycle conditions and reasons

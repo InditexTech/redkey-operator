@@ -312,7 +312,7 @@ The following health-related gauges are exported:
 | Metric | Meaning |
 | ------ | ------- |
 | `redkey_cluster_membership_ok` | `1` when all discovered nodes report the same visible cluster membership, all nodes are connected, and no failing flags such as `fail`, `pfail`, `noaddr`, or `handshake` are present |
-| `redkey_cluster_slots_covered_ok` | `1` when primary nodes cover all 16384 slots exactly once |
+| `redkey_cluster_slots_covered_ok` | `1` when primary nodes cover all 16384 slots exactly once and none of them is flagged `fail`, `fail?` or `noaddr`; `0` also while slots are owned by a node that is gone |
 | `redkey_cluster_balanced_ok` | `1` when the slot distribution across primaries stays within Robin's balance threshold |
 | `redkey_cluster_healthy` | `1` only when membership, slot coverage, balance, and `redis-cli --cluster check` all succeed |
 | `redkey_cluster_check_errors` | Number of `[ERR]` lines reported by `redis-cli --cluster check` |
@@ -554,7 +554,8 @@ spec:
             summary: Redkey cluster slot coverage is incomplete
             description: >-
               Cluster {{ $labels.namespace }}/{{ $labels.cluster }} is not covering all
-              16384 hash slots exactly once.
+              16384 hash slots exactly once with primaries that serve them. The
+              SlotsCovered condition of the Redkey says which slots and which nodes.
 
         - alert: RedkeyClusterUnbalanced
           expr: redkey_cluster_balanced_ok == 0
