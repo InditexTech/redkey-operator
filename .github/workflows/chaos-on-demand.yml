@@ -297,6 +297,8 @@ jobs:
       CHAOS_TIMEOUT: 320m
       # A failed spec leaves its namespace, which is where the diagnostics are collected from.
       CHAOS_KEEP_NAMESPACE_ON_FAILED: 'true'
+      # The logs and events of every namespace from its start, and the snapshot of a failure (#207).
+      CHAOS_ARTIFACTS_DIR: ${{ github.workspace }}/redkey-operator/chaos-artifacts/recordings
 
     steps:
     - name: Checkout operator code
