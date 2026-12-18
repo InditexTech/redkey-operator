@@ -63,6 +63,9 @@ func setupChaosNamespace(prefix string, primaries int32, purgeKeysOnRebalance bo
 func setupChaosNamespaceWith(prefix string, opts framework.ClusterOptions) *corev1.Namespace {
 	namespace, err := framework.CreateNamespace(ctx, k8sClient, prefix)
 	Expect(err).NotTo(HaveOccurred(), "failed to create namespace")
+	startRecording(namespace.Name)
+	// A setup that fails leaves no namespace to the teardown; the recording still has to end.
+	DeferCleanup(func() { finishRecording(namespace.Name) })
 
 	By("deploying namespace-scoped operator")
 	Expect(framework.EnsureOperatorSetup(ctx, k8sClientset, namespace.Name)).To(Succeed())
@@ -92,12 +95,14 @@ func teardownChaosNamespace(namespace *corev1.Namespace, k6DepName string) {
 	}
 
 	if CurrentSpecReport().Failed() && namespaceName != "" {
+		snapshotRecording(namespaceName)
 		collectDiagnostics(namespaceName)
 	}
 	if k6DepName != "" && namespaceName != "" {
 		Expect(framework.StopK6Load(ctx, k8sClientset, namespaceName, k6DepName)).To(Succeed(),
 			"failed to clean up k6 deployment %s in namespace %s", k6DepName, namespaceName)
 	}
+	finishRecording(namespaceName)
 	if skipDeleteNamespace && CurrentSpecReport().Failed() {
 		GinkgoWriter.Printf(
 			"CHAOS_KEEP_NAMESPACE_ON_FAILED is set and spec failed — preserving namespace %s for inspection\n",

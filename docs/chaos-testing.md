@@ -1015,6 +1015,17 @@ When a job fails or is cancelled it uploads the artifact `chaos-<group>-<run id>
   pods (and `<pod>.previous.log` when a container restarted) and `cluster-nodes/<pod>.txt`, the
   `CLUSTER NODES` that each Redis node reports.
 - `namespaces/cluster.txt`: the nodes of the Kind cluster.
+- `recordings/<namespace>/` (#207): what was recorded from the start of each failed spec, or of each spec
+  that was running when the job was cancelled, while the end-of-job collection above only sees what is
+  left: `logs/<pod>_<uid>_<container>_r<restarts>.log` of every container of every pod (operator, Robin,
+  Redis, k6, client probe), one file per pod and container start, so the logs of a pod that was deleted
+  or of a container that restarted are kept, each up to 64 MiB; `events.log`, every event of the
+  namespace as it was seen (Kubernetes keeps them for an hour); and `snapshot/`, written when the spec
+  failed and before any other diagnostic: the Redkey and RedkeyConfigs (`redkey.json`,
+  `redkeyconfigs.json`), `pods.json`, `events.json` and, for every running Redis pod, `redis-<pod>.txt`
+  with `CLUSTER INFO`, `CLUSTER NODES`, `CLUSTER MIGRATION STATUS ALL` and `INFO replication`, or, when
+  its Redis does not answer `PING`, the `State` and the `wchan` of its `redis-server` process. The
+  recording of a spec that passes is removed.
 
 `test/chaos/collect-artifacts.sh <dir>` writes the same files for the namespaces left in the cluster
 of your `kubectl` context, which is also useful after a local run with
@@ -1050,6 +1061,7 @@ of `workflow_dispatch` themselves can only be tried once the workflow is on the 
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |
+| `CHAOS_ARTIFACTS_DIR` | *(unset)* | Absolute directory where the suite records, for each namespace, the logs of every container and the events from the start of its spec, and a snapshot of the cluster when the spec fails (see the `recordings/` [artifacts](#running-it-on-github)). The recording of a spec that passes is removed. Unset records nothing. |
 | `TEST_PARALLEL_PROCESS` | `1` | Number of parallel Ginkgo processes. Each process runs a scenario in its own isolated namespace with a dedicated operator, so higher values require proportionally more cluster resources. |
 | `REDIS_IMAGE_UPGRADE` | `redis:8.10-alpine` | Image the Rolling N+1 upgrade scenarios of clusters with replicas move the cluster to. |
 | `LABEL` | *(unset)* | Ginkgo label filter (`load`, `nopurge`, `topology`, `replicated`, `drain`, `chaos`, ...). The `bigdata` specs run only when it names `bigdata`: any other filter gets `&& !bigdata`. |
@@ -1057,7 +1069,9 @@ of `workflow_dispatch` themselves can only be tried once the workflow is on the 
 ## Diagnosing failures
 
 When a spec fails, the suite prints a diagnostics block containing the cluster phase and conditions,
-the pod inventory, and the last log lines of the operator, Redis, Robin and k6 pods. Set
+the pod inventory, and the last log lines of the operator, Redis, Robin and k6 pods. With
+`CHAOS_ARTIFACTS_DIR` set, the whole logs of every container from the start of the spec, its events and a
+snapshot of the cluster taken at the failure are in `<dir>/<namespace>/` (the suite prints where). Set
 `CHAOS_KEEP_NAMESPACE_ON_FAILED=true` to keep the failed namespace alive and inspect it directly:
 
 ```shell
