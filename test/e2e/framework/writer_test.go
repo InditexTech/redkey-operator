@@ -5,6 +5,9 @@
 package framework
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -49,5 +52,44 @@ func TestWriterResultAckTimes(t *testing.T) {
 	}
 	if got, want := times[2], time.UnixMilli(1797450647583); !got.Equal(want) {
 		t.Errorf("the time of write 2 is %v, want %v", got, want)
+	}
+}
+
+// The probe used to be read from the container log, which the kubelet rotates at 10 MiB: a soak of three hours saw only
+// its last 25 minutes and reported a gap of 2h35m (#206). Its file is read a piece at a time, each read fetching what
+// was appended, and a line that is still being written waits for the next read.
+func TestWriterPodHistoryReadsTheFileInPieces(t *testing.T) {
+	file := "ACK 0 1797450647463\nERR 1 1797450647500 10.244.0.1 CLUSTERDOWN\nACK 2 1797450647583\nACK 3 1797450647640\n"
+	growth := []int{0, 30, 70, len(file) - 5, len(file)}
+	step := 0
+	var offsets []int
+	w := &WriterPod{Name: "probe", read: func(_ context.Context, offset int) (string, error) {
+		offsets = append(offsets, offset)
+		size := growth[step]
+		step++
+		return file[offset:size], nil
+	}}
+
+	wantAcked := [][]int{nil, {0}, {0}, {0, 2}, {0, 2, 3}}
+	for i, want := range wantAcked {
+		res, err := w.Result(context.Background())
+		if err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+		if !slices.Equal(res.Acked, want) {
+			t.Fatalf("read %d: acknowledged %v, want %v (a line being written is not parsed)", i, res.Acked, want)
+		}
+	}
+	if want := growth[:len(growth)-1]; !slices.Equal(offsets[1:], want) {
+		t.Fatalf("each read must start where the previous one ended: offsets %v, want %v", offsets, append([]int{0}, want...))
+	}
+}
+
+func TestWriterPodHistoryThatDoesNotStartAtTheFirstWrite(t *testing.T) {
+	w := &WriterPod{Name: "probe", read: func(context.Context, int) (string, error) {
+		return "ACK 87370 1797561366664\nACK 87371 1797561366725\n", nil
+	}}
+	if _, err := w.Result(context.Background()); !errors.Is(err, ErrWriterHistoryIncomplete) {
+		t.Fatalf("a history that starts at write 87370 must fail with ErrWriterHistoryIncomplete, got %v", err)
 	}
 }
