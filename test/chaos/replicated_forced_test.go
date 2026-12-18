@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -72,25 +73,41 @@ func imagePullFails(pod *corev1.Pod) bool {
 	return false
 }
 
+// noProgressThreshold is the threshold that the specs that wait for the report give to the Redkey, in the same update
+// as the upgrade (spec.robin.config.reconciler.noProgressThresholdSeconds, redkey-operator#196): the default is one
+// hour, which no spec can wait for.
+const noProgressThreshold = 60 * time.Second
+
 // stuckUpgrade is an upgrade to an image that cannot be pulled, at the point where it cannot go on.
 type stuckUpgrade struct {
 	// sequence is the config of the upgrade.
 	sequence int
 	recorder *e2e.UpgradeRecorder
+	// updatedAt is when the update that started the upgrade was made, and threshold the no-progress threshold that
+	// it carried, or zero when it carried none.
+	updatedAt time.Time
+	threshold time.Duration
 	// servingUIDs are the UIDs of the pods that serve, which a recovery must not restart.
 	servingUIDs map[string]string
 	// extraPVCs are the PVCs of the extra pods of a persistent cluster, which never started.
 	extraPVCs map[string]types.UID
 }
 
-// startStuckUpgrade changes the Redis image to one that cannot be pulled and waits until the upgrade is in
-// AddingExtraNode with its extra pods in ImagePullBackOff.
-func (fx *replicatedFixture) startStuckUpgrade() *stuckUpgrade {
-	su := &stuckUpgrade{servingUIDs: map[string]string{}, extraPVCs: map[string]types.UID{}}
+// startStuckUpgrade changes the Redis image to one that cannot be pulled, together with the no-progress threshold of
+// the Redkey when it is not zero, and waits until the upgrade is in AddingExtraNode with its extra pods in
+// ImagePullBackOff.
+func (fx *replicatedFixture) startStuckUpgrade(threshold time.Duration) *stuckUpgrade {
+	su := &stuckUpgrade{servingUIDs: map[string]string{}, extraPVCs: map[string]types.UID{}, threshold: threshold}
 	for _, pod := range fx.servingPods() {
 		su.servingUIDs[pod] = fx.podUID(pod)
 	}
-	su.sequence, su.recorder = fx.startUpgradeTo(unpullableImage())
+	su.updatedAt = time.Now()
+	su.sequence, su.recorder = fx.startUpgradeWith(unpullableImage(), func(c *redkeyv1beta1.Redkey) {
+		if threshold > 0 {
+			seconds := int(threshold.Seconds())
+			c.Spec.Robin.Config.Reconciler.NoProgressThresholdSeconds = &seconds
+		}
+	})
 
 	By("waiting for the upgrade to be stuck: its extra pods cannot pull the image")
 	Eventually(func(g Gomega) {
@@ -116,6 +133,55 @@ func (fx *replicatedFixture) startStuckUpgrade() *stuckUpgrade {
 	GinkgoWriter.Printf("FORCED: config %d is stuck in Upgrading/%s, with %v in ImagePullBackOff\n", su.sequence,
 		redkeyv1beta1.SubstatusUpgradeScalingUp, fx.extraPods())
 	return su
+}
+
+// progressing returns the Progressing condition of the Redkey, or nil.
+func (fx *replicatedFixture) progressing() *metav1.Condition {
+	redkey, err := framework.GetRedkey(ctx, k8sClient, fx.ns(), clusterName)
+	Expect(err).NotTo(HaveOccurred())
+	return meta.FindStatusCondition(redkey.Status.Conditions, redkeyv1beta1.ConditionProgressing)
+}
+
+// expectNoProgress requires that the Redkey reports that its upgrade makes no progress, with the threshold that the
+// update gave it: not before the threshold has passed since the update (Robin counts from the last change of the
+// upgrade, which is after it), and soon after it. The message says what the upgrade was doing and which pods are not
+// Ready and why.
+func (fx *replicatedFixture) expectNoProgress(su *stuckUpgrade) {
+	By(fmt.Sprintf("waiting for Progressing=False/%s: the threshold of the Redkey is %s", redkeyv1beta1.ReasonNoProgress,
+		su.threshold))
+	var reported *metav1.Condition
+	var after time.Duration
+	Eventually(func(g Gomega) {
+		condition := fx.progressing()
+		g.Expect(condition).NotTo(BeNil(), "the Redkey has no Progressing condition")
+		if condition.Status == metav1.ConditionFalse {
+			reported, after = condition, time.Since(su.updatedAt)
+			return
+		}
+		g.Expect(condition.Status).To(Equal(metav1.ConditionFalse), "Progressing is %s/%s", condition.Status,
+			condition.Reason)
+	}, su.threshold+2*time.Minute, time.Second).Should(Succeed())
+
+	GinkgoWriter.Printf("FORCED: Progressing=False/%s %s after the update: %s\n", reported.Reason,
+		after.Round(time.Second), reported.Message)
+	Expect(reported.Reason).To(Equal(redkeyv1beta1.ReasonNoProgress))
+	Expect(after).To(BeNumerically(">=", su.threshold), "it was reported before the threshold of the Redkey")
+	Expect(reported.Message).To(ContainSubstring("Upgrading/" + redkeyv1beta1.SubstatusUpgradeScalingUp))
+	for _, pod := range fx.extraPods() {
+		Expect(reported.Message).To(ContainSubstring(pod+" (ImagePullBackOff)"), "the message does not name the pod")
+	}
+}
+
+// expectProgressingIdle requires that the Redkey says that nothing is being applied: Progressing is True with the
+// reason Idle once the cluster has recovered, including after a report of no progress.
+func (fx *replicatedFixture) expectProgressingIdle() {
+	By("verifying that Progressing is True/Idle")
+	Eventually(func(g Gomega) {
+		condition := fx.progressing()
+		g.Expect(condition).NotTo(BeNil(), "the Redkey has no Progressing condition")
+		g.Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+		g.Expect(condition.Reason).To(Equal("Idle"))
+	}, 2*time.Minute, 2*time.Second).Should(Succeed())
 }
 
 // forceChange applies a change to the Redkey in the same update as the force annotation, and returns the config that
@@ -282,11 +348,16 @@ var _ = Describe("Chaos with replicas: a forced configuration recovers an upgrad
 		}
 
 		// forceOriginalImage corrects the image back to the one the cluster runs. Robin undoes the upgrade: the
-		// extra pods go, the pods that serve are not touched.
-		forceOriginalImage := func(prefix string, persistent bool) {
+		// extra pods go, the pods that serve are not touched. With a threshold the Redkey carries its own from the update
+		// that starts the upgrade, the correction waits for the report of no progress, as the owner of the cluster would
+		// see it; without one it is forced at once.
+		forceOriginalImage := func(prefix string, persistent bool, threshold time.Duration) {
 			newCluster(prefix, persistent)
 			start := time.Now()
-			stuck := fx.startStuckUpgrade()
+			stuck := fx.startStuckUpgrade(threshold)
+			if threshold > 0 {
+				fx.expectNoProgress(stuck)
+			}
 
 			fx.markFault()
 			fx.podsKeepRevision = true
@@ -301,6 +372,7 @@ var _ = Describe("Chaos with replicas: a forced configuration recovers an upgrad
 			fx.expectReplaced(stuck.sequence)
 			fx.expectForcedApplied(forced.Spec.Sequence)
 			fx.expectForceConsumed()
+			fx.expectProgressingIdle()
 			fx.expectRedisPods(framework.GetRedisImage())
 			stuck.expectServingPodsUntouched(fx)
 			fx.expectUpgradeDone()
@@ -313,11 +385,14 @@ var _ = Describe("Chaos with replicas: a forced configuration recovers an upgrad
 		}
 
 		// forceOtherImage corrects it to another image that can be pulled: the undo is followed by an upgrade of
-		// the forced configuration, which runs to the end as any other.
-		forceOtherImage := func(prefix string, persistent bool) {
+		// the forced configuration, which runs to the end as any other. A threshold is as in forceOriginalImage.
+		forceOtherImage := func(prefix string, persistent bool, threshold time.Duration) {
 			newCluster(prefix, persistent)
 			start := time.Now()
-			stuck := fx.startStuckUpgrade()
+			stuck := fx.startStuckUpgrade(threshold)
+			if threshold > 0 {
+				fx.expectNoProgress(stuck)
+			}
 
 			forced := fx.forceChange("another image that can be pulled", stuck.sequence, func(c *redkeyv1beta1.Redkey) {
 				c.Spec.Image = upgradeImage()
@@ -330,6 +405,7 @@ var _ = Describe("Chaos with replicas: a forced configuration recovers an upgrad
 			fx.expectReplaced(stuck.sequence)
 			fx.expectForcedApplied(forced.Spec.Sequence)
 			fx.expectForceConsumed()
+			fx.expectProgressingIdle()
 			fx.expectRedisPods(upgradeImage())
 			if persistent {
 				stuck.expectExtraPVCs(fx, "after the forced upgrade (reused)")
@@ -342,19 +418,17 @@ var _ = Describe("Chaos with replicas: a forced configuration recovers an upgrad
 		}
 
 		It("replaces an upgrade that cannot start with the original image (ephemeral)", func() {
-			forceOriginalImage("chaos-rep-fo", false)
+			forceOriginalImage("chaos-rep-fo", false, 0)
 		})
 
-		It("replaces an upgrade that cannot start with the original image (persistent)", func() {
-			forceOriginalImage("chaos-rep-fop", true)
-		})
+		It("replaces an upgrade that cannot start with the original image, once it reports no progress (persistent)",
+			func() { forceOriginalImage("chaos-rep-fop", true, noProgressThreshold) })
 
-		It("replaces an upgrade that cannot start with an upgrade to another image (ephemeral)", func() {
-			forceOtherImage("chaos-rep-fu", false)
-		})
+		It("replaces an upgrade that cannot start with an upgrade to another image, once it reports no progress (ephemeral)",
+			func() { forceOtherImage("chaos-rep-fu", false, noProgressThreshold) })
 
 		It("replaces an upgrade that cannot start with an upgrade to another image (persistent)", func() {
-			forceOtherImage("chaos-rep-fup", true)
+			forceOtherImage("chaos-rep-fup", true, 0)
 		})
 
 		// Abandoning an upgrade that has moved shards would leave a cluster with some of them on the new image and
@@ -381,6 +455,7 @@ var _ = Describe("Chaos with replicas: a forced configuration recovers an upgrad
 			fx.expectUpgradeDone()
 			fx.expectForcedApplied(forced.Spec.Sequence)
 			fx.expectForceConsumed()
+			fx.expectProgressingIdle()
 			fx.expectRedisPods(framework.GetRedisImage())
 			// Two upgrades in a row: the window has the allowance of one operation more.
 			fx.checkProbe("an upgrade and the forced change that waited for it", start, time.Now(), framework.LimitsOperation, 1)
