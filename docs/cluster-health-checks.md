@@ -90,3 +90,32 @@ The following fields in `RedkeyConfig.spec.robin.cluster` control health check b
 - No status transition occurs during health checks — the cluster remains in Ready.
 - If remediation fails, the error is logged and retried on the next reconciliation cycle.
 - All remediation actions are idempotent and safe to retry.
+
+## Probes of the Redis container
+
+Besides the checks of Robin, the kubelet probes the `redis` container of every pod. Robin generates both probes:
+
+| Probe | Check | Values | When it fails |
+|-------|-------|--------|---------------|
+| **Liveness** | `redis-cli -h 127.0.0.1 -p 6379 PING`, bounded to 4 s. Any reply is alive, also an error: `NOAUTH` (the probe does not use the password), `LOADING` (a persistent node loading its data), `MASTERDOWN`, `BUSY` (a long script) | `initialDelaySeconds: 15`, `periodSeconds: 10`, `timeoutSeconds: 5`, `failureThreshold: 6` | Redis does not answer, or does not accept the connection, for about a minute: the kubelet restarts the container |
+| **Readiness** | TCP connection to port 6379 | `initialDelaySeconds: 10`, `periodSeconds: 5` | The pod leaves the endpoints of the Service until it accepts connections again |
+
+The liveness probe catches a Redis whose event loop is blocked. A TCP check does not: the kernel completes the
+connections that Redis does not accept until its listen backlog is full, which in a test took 16 minutes. A single
+command or a fork can block Redis for seconds, so the probe waits about a minute before the restart, which costs a
+failover when the node is a primary.
+
+After a failed liveness probe:
+
+- In an **ephemeral** cluster the node lost its identity and its data with the container, so the container does not
+  start Redis again (the restart guard, which exits with 78 and logs that the container was restarted in place). The
+  node fails like a lost pod: its replica takes its shard, and Robin deletes the pod so that the StatefulSet creates
+  it again and Robin adds it back to the cluster.
+- In a **persistent** cluster Redis starts again in the same pod, with its `nodes.conf` and its data, and rejoins the
+  cluster with its identity.
+
+The probe needs `redis-cli` and `sh` in the Redis image, which the official `redis` images have; without
+`redis-cli` it cannot check Redis and passes. To change the probes, see
+[Probes](operator-guide/object-overrides.md#probes) in the object overrides. A cluster created before Robin used this
+liveness probe gets it with its next pod template update (a configuration change); updating Robin does not recreate
+any pod.
