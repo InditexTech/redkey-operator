@@ -1,0 +1,26 @@
+docs/operator-guide/object-overrides.md
+  s_00d6d1a4b466b8::t_1e2240b20dba62 234-278
+  s_00d6d1a4b466b8::t_98b1a9754e487e 141-145
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_03ff91373ab56c 67
+docs/cluster-health-checks.md
+  s_00d6d1a4b466b8::t_3379be8d507957 93-121
+docs/operator-guide/troubleshooting.md
+  s_00d6d1a4b466b8::t_f795bce7027333 39-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "a8ed3c1fe63ebc4857e8ea72f511e991cbbb3b67",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
