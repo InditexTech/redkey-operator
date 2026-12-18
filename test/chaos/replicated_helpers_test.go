@@ -431,6 +431,9 @@ func (fx *replicatedFixture) checkClient(what string, from, to time.Time, limits
 		return
 	}
 	res, err := fx.probe.Result(ctx)
+	if errors.Is(err, e2e.ErrWriterHistoryIncomplete) {
+		Fail(fmt.Sprintf("PROBE %s: %v", what, err))
+	}
 	if err != nil {
 		GinkgoWriter.Printf("PROBE %s: cannot read the probe log: %v\n", what, err)
 		return
