@@ -519,7 +519,7 @@ The same kind of run for a **persistent cluster without replicas** (3 primaries,
 failover and a Rolling N+1 upgrade moves each shard through a temporary replica, so it is a different
 code path from the one the soak above covers, and the older `load` scenarios never upgrade it or
 inject faults in the middle of an operation. It runs for `CHAOS_SOAK_DURATION` too, in a job of its
-own (`soak-noreplicas`).
+own (`soak-noreplicas-persistent`).
 
 - **Rounds:** faults, scale and upgrade, in a seeded random order (the replicas round does not apply).
 - **Faults:** only primaries can be lost. A primary deleted, alone or with Robin or with the operator,
@@ -592,7 +592,7 @@ back and that no acknowledged write is lost.
 #### Soak without replicas, ephemeral (`Label: chaos, soak`)
 
 The same run on an **ephemeral** cluster without replicas (3 primaries, `soak` and neither
-`persistent` nor `replicated`), in the same job, `soak-noreplicas`, after the persistent one. What the
+`persistent` nor `replicated`), in a job of its own, `soak-noreplicas`. What the
 product is expected to do here is different, and the spec follows it:
 
 - **A primary that is lost loses its data, by design.** Its pod comes back with a new node ID and no
@@ -819,7 +819,7 @@ gh workflow run chaos-on-demand.yml --ref main -f robin-ref=feature/my-branch -f
 # What a release needs: every spec, with the default hour of soak and the node drains
 gh workflow run chaos-on-demand.yml --ref main -f robin-ref=<robin ref to release>
 
-# Only the soaks (with and without replicas, two jobs, two hours each), or only the node drains
+# Only the soaks (with and without replicas, ephemeral and persistent, four jobs, two hours each), or only the node drains
 gh workflow run chaos-on-demand.yml -f level=soak -f soak-duration=2h
 gh workflow run chaos-on-demand.yml -f level=drain
 
@@ -839,9 +839,9 @@ gh workflow run chaos-on-demand.yml --ref feature/my-operator-branch -f label=ab
 | Input | Default | Description |
 | ----- | ------- | ----------- |
 | `robin-ref` | `main` | Robin branch, tag or full 40-character commit SHA. The `Plan` job resolves it to a commit, and every job builds that one. The operator is the one of the ref the workflow runs from. |
-| `level` | `full` | What to run. `full` is every spec except the `bigdata` ones (the `replicas`, `noreplicas`, `soak`, `soak-noreplicas` and `drain` jobs, each on its own runner) and is what a release needs; `smoke` is a handful of representative specs in one job; `soak` (the two soak jobs) and `drain` run only that group; `bigdata` runs the [large dataset](#large-datasets-label-bigdata-replicated) specs, in the `replicas` job. |
+| `level` | `full` | What to run. `full` is every spec except the `bigdata` ones (the `replicas`, `noreplicas`, `soak`, `soak-persistent`, `soak-noreplicas`, `soak-noreplicas-persistent` and `drain` jobs, each on its own runner) and is what a release needs; `smoke` is a handful of representative specs in one job; `soak` (the four soak jobs) and `drain` run only those groups; `bigdata` runs the [large dataset](#large-datasets-label-bigdata-replicated) specs, in the `replicas` job. |
 | `label` | *(empty)* | Optional Ginkgo label filter that narrows the level (`level && label`), combinable with `&&`, `\|\|`, `!` and parentheses (`upgrade`, `persistent`, `abrupt && !soak`, ...). Empty runs the level as it is. The labels are in [Labels and levels](#labels-and-levels), and `Plan` prints them when the filter selects no spec. |
-| `soak-duration` | `1h` | How long each soak spec runs (`CHAOS_SOAK_DURATION`). The default of the suite itself, for a local `make test-chaos`, stays at 20 minutes. |
+| `soak-duration` | `1h` | How long each soak spec runs (`CHAOS_SOAK_DURATION`), up to `5h`: each soak spec has a job of its own, and `Plan` rejects a longer one, which would be cut by the timeout of its suite. The default of the suite itself, for a local `make test-chaos`, stays at 20 minutes. |
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
 | `client-limits` | `enforce` | `CHAOS_CLIENT_LIMITS`: `enforce`, `warn` or `off`. |
 | `limits-factor` | `1` | `CHAOS_CLIENT_LIMITS_FACTOR`. |
@@ -855,8 +855,10 @@ has specs, each on its own runner and cluster, so a group that has none is not r
 | --- | ----- | ------- |
 | `replicas` | `<filter> && replicated && !soak && !drain` | Single-node Kind. The specs for clusters with replicas except the soak and the node drains, which have their own job, and, at `level=bigdata`, the [large dataset](#large-datasets-label-bigdata-replicated) specs. It is not the `replicas` label, which only selects the 3 specs that change the replicas per primary. |
 | `noreplicas` | `<filter> && !replicated && !soak && !drain` | Single-node Kind. The older scenarios (`load`, `topology`) and the [scale-up that loses pod 0](#scale-up-without-replicas-pod-0-lost-label-chaos-scale-up), for clusters without replicas. They are a job of their own so that the two groups of scenarios take about the same time. |
-| `soak` | `<filter> && soak && replicated` | Single-node Kind. Apart from the rest so that nothing competes with it for the CPU. |
-| `soak-noreplicas` | `<filter> && soak && !replicated` | Single-node Kind. The two [soaks without replicas](#soak-without-replicas-label-chaos-soak-persistent), the persistent one and the [ephemeral one](#soak-without-replicas-ephemeral-label-chaos-soak), one after the other, in a job of their own so that the soak job does not take longer and a full run keeps its time. |
+| `soak` | `<filter> && soak && replicated && !persistent` | Single-node Kind. The [soak with replicas](#soak-label-chaos-replicated-soak) of an ephemeral cluster, apart from the rest so that nothing competes with it for the CPU. |
+| `soak-persistent` | `<filter> && soak && replicated && persistent` | Single-node Kind. The soak with replicas of a persistent cluster. |
+| `soak-noreplicas` | `<filter> && soak && !replicated && !persistent` | Single-node Kind. The [ephemeral soak without replicas](#soak-without-replicas-ephemeral-label-chaos-soak). |
+| `soak-noreplicas-persistent` | `<filter> && soak && !replicated && persistent` | Single-node Kind. The [persistent soak without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
 | `drain` | `<filter> && drain` | Kind with 1 control plane and 7 workers. The workflow first raises `fs.inotify.max_user_instances` to 512 on the runner. At `level=bigdata` it runs the [node drains with a large dataset](#large-datasets-label-bigdata-replicated). |
 | `smoke` | `<filter>`, with the `smoke` level | Single-node Kind. The only job of the `smoke` level: its specs are few and short, so they are not split by replicas. |
 
@@ -876,9 +878,7 @@ run (one process per job, a soak of 20 minutes per spec): the node drains took 4
 each on average. They were not spread evenly: the 43 specs for clusters with replicas took 1 hour and
 45 minutes, and the 11 older ones for clusters without replicas 2 hours, 29 minutes of them a spec
 that failed and waited until its limit (without it, 1 hour and 32 minutes). That is why the specs
-are split in two jobs by replicas, and the longest job of a full run is the soak: with its default
-hour, its two specs take about 2 hours (the 20-minute run added about 5 minutes of overhead to its
-40), so a `soak-duration` above about two and a half hours does not fit.
+are split in two jobs by replicas. The soaks have a job each, since #210 (below).
 
 The second full run, at the default level (a soak of one hour per spec, `client-limits=warn`), took
 **2 hours and 16 minutes** from start to finish, and every job passed:
@@ -899,6 +899,16 @@ one. Each spec lasts the soak plus the round in progress when the time is up and
 and 19 minutes for a soak of 15), so about 1 hour and 5 minutes with the default hour, and the job about
 2 hours and 15 minutes with the build. That is what the soak job takes, so the time of a full run does
 not change.
+
+Since #210 each soak spec has a job of its own (`soak`, `soak-persistent`, `soak-noreplicas` and
+`soak-noreplicas-persistent`). Two soaks in a job took twice the soak plus the set-up, so a full run
+with soaks of two hours took about 4 hours, and with three hours the second soak was cut halfway by the
+timeout of the suite (`panic: test timed out after 5h20m0s`, run 50189982234). Now a full run takes about
+the soak plus 15 minutes, and a soak can last up to 5 hours, the most that fits in the 320 minutes of the
+suite with the set-up and the round in progress when the time is up; `Plan` rejects a longer
+`soak-duration`. A soak that fails no longer takes the other one with it, and each has its own artifact.
+A full run uses eight runners: running several at once can hit the limits of the build of the k6 image
+(the Go modules it downloads), which made groups of four simultaneous runs fail.
 
 The limits of the clients were calibrated on a machine with 12 CPUs running four specs at a time,
 and a hosted runner has 4 vCPUs. If a run fails only on `client limits` that the change under test
