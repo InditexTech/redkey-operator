@@ -89,7 +89,7 @@ const (
 const (
 	ConditionHealthy             = "Healthy"             // Rollup: the cluster passed every health check.
 	ConditionMembershipHealthy   = "MembershipHealthy"   // Every node agrees on a consistent membership.
-	ConditionSlotsCovered        = "SlotsCovered"        // All 16384 hash slots are assigned.
+	ConditionSlotsCovered        = "SlotsCovered"        // All 16384 hash slots are owned by primaries that serve them.
 	ConditionSlotsBalanced       = "SlotsBalanced"       // Slots are evenly distributed across primaries.
 	ConditionReplicasBalanced    = "ReplicasBalanced"    // Replicas are correctly spread across primaries.
 	ConditionReplicasLinked      = "ReplicasLinked"      // Every replica has its link to its primary up and holds a complete copy.
