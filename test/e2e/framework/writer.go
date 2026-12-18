@@ -5,11 +5,14 @@
 package framework
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -22,11 +25,16 @@ import (
 const (
 	writerDir       = "/writer"
 	writerStopFile  = writerDir + "/stop"
+	writerLogFile   = writerDir + "/log"
 	writerDoneLine  = "DONE"
 	writerStopLimit = time.Minute
 	// writerSampleErrors is how many error lines WriterResult keeps for the logs.
 	writerSampleErrors = 10
 )
+
+// ErrWriterHistoryIncomplete is returned when the log of a writer does not start at its first write, so a window or the
+// check of the acknowledged writes would be computed from part of the history (redkey-operator#206).
+var ErrWriterHistoryIncomplete = errors.New("the writer log does not start at write 0")
 
 // writerScript writes prefix:i = i with a cluster-aware redis-cli, one key per invocation, printing
 // "ACK i <ms>" when the SET replied OK and "ERR i <ms> <seed> <reply>" otherwise, where <ms> is the
@@ -36,6 +44,10 @@ const (
 // an error: the headless Service also publishes pods that have not joined the cluster yet, which
 // answer every key with CLUSTERDOWN, and redis-cli would otherwise stick to the pod whose IP is
 // closest to its own.
+//
+// Every line also goes to a file of the pod, which is what the results are read from: the kubelet rotates the
+// container log at 10 MiB, about 2.6 hours of writes, and the API serves only the current file, so a soak longer
+// than that lost the start of its history (redkey-operator#206). The container log stays for the diagnostics.
 const writerScript = `set -f
 i=0
 seed=""
@@ -50,11 +62,14 @@ while [ ! -f %[1]s ]; do
   fi
   r=$(timeout 5 redis-cli -c -h "${seed:-%[2]s}" SET %[3]s:$i $i 2>&1)
   t=$(date +%%s%%3N)
-  if [ "$r" = "OK" ]; then echo "ACK $i $t"; else echo "ERR $i $t ${seed:-none}" $r; seed=""; fi
+  if [ "$r" = "OK" ]; then l="ACK $i $t"; else l="ERR $i $t ${seed:-none} $(echo $r)"; seed=""; fi
+  echo "$l"
+  echo "$l" >> %[5]s
   i=$((i+1))
   sleep 0.05
 done
 echo %[4]s
+echo %[4]s >> %[5]s
 exec sleep 3600
 `
 
@@ -64,6 +79,14 @@ type WriterPod struct {
 	Namespace string
 	Name      string
 	Prefix    string
+
+	// read returns the content of the log file of the pod from the given byte offset; it is the pod itself except in
+	// the tests.
+	read func(ctx context.Context, offset int) (string, error)
+
+	mu sync.Mutex
+	// log holds what has been read of the log file so far, which only grows: each read fetches what was appended.
+	log []byte
 }
 
 // WriterEvent is one SET of a WriterPod: the index of its key, when it returned and whether it replied OK.
@@ -135,7 +158,7 @@ func (r WriterResult) Window(from, to time.Time) WriterWindow {
 func StartWriterPod(
 	ctx context.Context, c client.Client, namespace, name, clusterName, prefix string,
 ) (*WriterPod, error) {
-	script := fmt.Sprintf(writerScript, writerStopFile, clusterName, prefix, writerDoneLine)
+	script := fmt.Sprintf(writerScript, writerStopFile, clusterName, prefix, writerDoneLine, writerLogFile)
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: corev1.PodSpec{
@@ -174,13 +197,51 @@ func StartWriterPod(
 	return &WriterPod{Namespace: namespace, Name: name, Prefix: prefix}, nil
 }
 
-// Result parses the current log of the writer.
+// readFile returns the log file of the pod from offset (in bytes), or nothing while the file does not exist yet.
+func (w *WriterPod) readFile(ctx context.Context, offset int) (string, error) {
+	command := fmt.Sprintf("[ ! -f %[1]s ] || tail -c +%[2]d %[1]s", writerLogFile, offset+1)
+	stdout, stderr, err := ExecInPodContext(ctx, w.Namespace, w.Name, "", command)
+	if err != nil {
+		return "", fmt.Errorf("reading the log of writer %s: %w (stderr: %s)", w.Name, err, stderr)
+	}
+	return stdout, nil
+}
+
+// history reads what the writer appended to its log file since the previous read and returns the complete lines of
+// the whole file. A line that is still being written is left for the next read.
+func (w *WriterPod) history(ctx context.Context) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	read := w.read
+	if read == nil {
+		read = w.readFile
+	}
+	appended, err := read(ctx, len(w.log))
+	if err != nil {
+		return "", err
+	}
+	w.log = append(w.log, appended...)
+	end := bytes.LastIndexByte(w.log, '\n')
+	return string(w.log[:end+1]), nil
+}
+
+// parseHistory parses the history of a writer and fails with ErrWriterHistoryIncomplete when it does not start at its
+// first write.
+func parseHistory(logs string) (WriterResult, error) {
+	res := ParseWriterLog(logs)
+	if len(res.Events) > 0 && res.Events[0].Index != 0 {
+		return res, fmt.Errorf("%w: it starts at write %d", ErrWriterHistoryIncomplete, res.Events[0].Index)
+	}
+	return res, nil
+}
+
+// Result parses the history of the writer so far.
 func (w *WriterPod) Result(ctx context.Context) (WriterResult, error) {
-	logs, err := GetPodLogs(ctx, w.Namespace, w.Name, "")
+	logs, err := w.history(ctx)
 	if err != nil {
 		return WriterResult{}, err
 	}
-	return ParseWriterLog(logs), nil
+	return parseHistory(logs)
 }
 
 // Stop makes the writer finish its current SET and stop, and returns its result.
@@ -192,7 +253,7 @@ func (w *WriterPod) Stop(ctx context.Context) (WriterResult, error) {
 	err := wait.PollUntilContextTimeout(ctx, time.Second, writerStopLimit, true,
 		func(ctx context.Context) (bool, error) {
 			var err error
-			if logs, err = GetPodLogs(ctx, w.Namespace, w.Name, ""); err != nil {
+			if logs, err = w.history(ctx); err != nil {
 				return false, nil
 			}
 			return slices.Contains(strings.Split(logs, "\n"), writerDoneLine), nil
@@ -200,7 +261,7 @@ func (w *WriterPod) Stop(ctx context.Context) (WriterResult, error) {
 	if err != nil {
 		return WriterResult{}, fmt.Errorf("writer %s did not stop: %w", w.Name, err)
 	}
-	return ParseWriterLog(logs), nil
+	return parseHistory(logs)
 }
 
 // Delete deletes the writer pod.
