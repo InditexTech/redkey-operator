@@ -138,6 +138,11 @@ underlying types, which means:
 - **Maps** (`nodeSelector`, container env…) are merged key by key. Keys you do
   not mention keep their generated value.
 - **Scalars** you set replace the generated value.
+- **Probes** of a container are merged field by field, except their handler: a
+  probe in the override that sets one (`exec`, `httpGet`, `tcpSocket` or `grpc`)
+  replaces the generated handler, because a probe with two handlers is invalid,
+  and a probe that only sets thresholds keeps the generated handler. See
+  [Probes](#probes).
 
 > **Labels and annotations are special.** `metadata.labels` and
 > `metadata.annotations` in an override are **not** merged key by key with
@@ -226,3 +231,48 @@ spec:
 
 The generated `redis` container, the `client`/`gossip` service ports and the
 headless `clusterIP: None` are all preserved automatically.
+
+### Probes
+
+The `redis` container has a liveness probe that sends `PING` to Redis and a
+readiness probe that opens a TCP connection to it (see
+[Probes of the Redis container](../cluster-health-checks.md#probes-of-the-redis-container)
+for what they check and their values).
+
+To give Redis more time before the kubelet restarts it, set only the thresholds;
+the generated `PING` stays:
+
+```yaml
+spec:
+  override:
+    statefulSet:
+      spec:
+        template:
+          spec:
+            containers:
+              - name: redis
+                livenessProbe:
+                  periodSeconds: 15
+                  failureThreshold: 8
+```
+
+A handler in the override replaces the generated one, and the thresholds you do
+not set keep their generated values. For example, to go back to a TCP liveness
+probe, which does not detect a Redis whose event loop is blocked:
+
+```yaml
+spec:
+  override:
+    statefulSet:
+      spec:
+        template:
+          spec:
+            containers:
+              - name: redis
+                livenessProbe:
+                  tcpSocket:
+                    port: 6379
+```
+
+The handler is replaced by Robin versions that include
+InditexTech/redkey-robin#147; an older Robin merges it with the generated one.

@@ -36,6 +36,35 @@ If a slave node is present in a primaries-only cluster, ix this by running the [
 
 You can find the node IP information by running the [nodes command](#gathering-nodes-information). If the IPs are inconsistent run the [cluster meet](#cluster-meet) from a correctly configured node to the incorrect node.
 
+### A Redis container is restarted (`Liveness probe failed`)
+
+The kubelet restarts the `redis` container when Redis has not answered `PING` for about a minute (see
+[Probes of the Redis container](../cluster-health-checks.md#probes-of-the-redis-container)). The events of the pod
+show it:
+
+```text
+Warning  Unhealthy  pod/<cluster>-1  Liveness probe failed: redis does not answer PING within 4s: no reply
+Normal   Killing    pod/<cluster>-1  Container redis failed liveness probe, will be restarted
+```
+
+In an ephemeral cluster the restarted container does not start Redis (it exits with 78 and logs that it was
+restarted in place) and Robin deletes the pod shortly after, so it comes back as a new pod; in a persistent cluster
+Redis starts again in the same pod. In both cases the replica of a primary takes its shard, and the cluster is
+complete again once the pod is back. Nothing has to be done to recover.
+
+To find out why Redis stopped answering, read the log of the container before the restart while the pod still
+exists (in an ephemeral cluster, until Robin deletes it):
+
+```shell
+kubectl logs -n <namespace> <cluster>-1 -c redis --previous
+kubectl exec -n <namespace> <cluster>-1 -c redis -- redis-cli slowlog get 10
+```
+
+Common causes are a command that blocks Redis for long (`KEYS`, `FLUSHALL` without `ASYNC`, the `DEL` of a very
+large key, a long Lua script), a CPU limit that throttles the container, or a node under memory pressure. If the
+workload has legitimate commands that block Redis for close to a minute, give the probe more time with an
+[override of its thresholds](object-overrides.md#probes) rather than replacing it.
+
 ### An upgrade is stuck on a partition
 
 During a [Rolling N+1 upgrade](upgrade.md) the cluster status stays `Upgrading` and the
