@@ -1,0 +1,29 @@
+api/v1beta1/redkeyconfig_types.go
+  s_00d6d1a4b466b8::t_85c01dc5c071e7 92
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_9f7ae6aa7a34bb 135
+  s_00d6d1a4b466b8::t_bb5da683c501f4 118
+docs/cluster-health-checks.md
+  s_00d6d1a4b466b8::t_e5bfcfcab47c1d 18
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_be58c55017e195 66
+docs/operator-guide/cluster-metrics.md
+  s_00d6d1a4b466b8::t_1ac1264390dec1 557-558
+  s_00d6d1a4b466b8::t_97fceec26bfc45 315
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "cd977cdb7bfd27f0566a09380134f7b037ed5870",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
