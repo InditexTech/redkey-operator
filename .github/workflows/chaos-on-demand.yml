@@ -12,10 +12,14 @@
 #                 single-node Kind cluster;
 #   - noreplicas: the older scenarios for clusters without replicas, on another single-node cluster, so
 #                 that the two groups of scenarios take about the same time;
-#   - soak:       the soak specs for clusters with replicas, alone, so that nothing else competes with them
-#                 for the CPU;
-#   - soak-noreplicas: the soak spec for clusters without replicas, on its own runner, so that the soak
-#                 job does not take longer and a full run keeps its wall-clock time;
+#   - soak:       the soak spec for an ephemeral cluster with replicas, alone on its runner, so that nothing else
+#                 competes with it for the CPU;
+#   - soak-persistent: the soak spec for a persistent cluster with replicas, on its own runner;
+#   - soak-noreplicas: the soak spec for an ephemeral cluster without replicas, on its own runner;
+#   - soak-noreplicas-persistent: the soak spec for a persistent cluster without replicas, on its own runner.
+#                 Each soak spec has a job of its own, so a full run takes about soak-duration plus the set-up and
+#                 not twice that, a soak can last up to 5 hours, and one that fails or is cut does not take the
+#                 other with it (#210);
 #   - drain:      the node drains, on a Kind cluster with 1 control plane and 7 workers;
 #   - smoke:      the level of the same name, a handful of representative specs of every area, all on one
 #                 single-node cluster. It is the only group of its level: smoke is not split by replicas.
@@ -34,7 +38,7 @@ on:
         type: string
         default: main
       level:
-        description: "What to run. full: every spec (the replicas, noreplicas, soak, soak-noreplicas and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only that group (soak runs the soaks with and without replicas as two jobs). bigdata: the specs with a large dataset (bigdata-mib per primary), which full does not run"
+        description: "What to run. full: every spec (the replicas, noreplicas, soak, soak-persistent, soak-noreplicas, soak-noreplicas-persistent and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only those groups (soak runs each of the four soaks as its own job). bigdata: the specs with a large dataset (bigdata-mib per primary), which full does not run"
         type: choice
         options: [full, smoke, soak, drain, bigdata]
         default: full
@@ -47,7 +51,7 @@ on:
         type: string
         default: ''
       soak-duration:
-        description: How long each soak spec runs, as a Go duration (CHAOS_SOAK_DURATION)
+        description: How long each soak spec runs, as a Go duration (CHAOS_SOAK_DURATION), up to 5h; each soak spec has its own job
         type: string
         default: 1h
       seed:
@@ -147,6 +151,19 @@ jobs:
 
         soak_re='^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$'
         [[ -z "${INPUT_SOAK}" || "${INPUT_SOAK}" =~ ${soak_re} ]] || fail "soak-duration is not a Go duration: ${INPUT_SOAK}"
+        # Each soak spec runs in its own job, whose suite has CHAOS_TIMEOUT (320m) for the cluster set-up, the soak, the
+        # round that is running when the duration ends, and the checks at the end. A longer soak used to be cut by
+        # the Go test timeout halfway (#210).
+        soak_max_minutes=300
+        if [[ -n "${INPUT_SOAK}" ]]; then
+          soak_minutes="$(grep -oE '[0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h)' <<<"${INPUT_SOAK}" | LC_ALL=C awk '
+            { v = $0; sub(/[a-z]+$/, "", v); u = substr($0, length(v) + 1)
+              m = (u == "h") ? 60 : (u == "m") ? 1 : (u == "s") ? 1/60 : (u == "ms") ? 1/60000 : (u == "us") ? 1/60000000 : 1/60000000000
+              total += v * m }
+            END { printf "%d", total + 0.999999 }')"
+          (( soak_minutes <= soak_max_minutes )) \
+            || fail "soak-duration ${INPUT_SOAK} is longer than $((soak_max_minutes / 60))h, the longest soak that fits in its job"
+        fi
 
         factor_re='^[0-9]+(\.[0-9]+)?$'
         [[ -z "${INPUT_FACTOR}" || "${INPUT_FACTOR}" =~ ${factor_re} ]] || fail "limits-factor is not a number: ${INPUT_FACTOR}"
@@ -229,8 +246,10 @@ jobs:
         else
           add_group replicas "(${filter}) && replicated && !soak && !drain" test-chaos "(${filter}) && replicated && !soak && !drain" false
           add_group noreplicas "(${filter}) && !replicated && !soak && !drain" test-chaos "(${filter}) && !replicated && !soak && !drain" false
-          add_group soak "(${filter}) && soak && replicated && !drain" test-chaos "(${filter}) && soak && replicated && !drain" false
-          add_group soak-noreplicas "(${filter}) && soak && !replicated && !drain" test-chaos "(${filter}) && soak && !replicated && !drain" false
+          add_group soak "(${filter}) && soak && replicated && !persistent && !drain" test-chaos "(${filter}) && soak && replicated && !persistent && !drain" false
+          add_group soak-persistent "(${filter}) && soak && replicated && persistent && !drain" test-chaos "(${filter}) && soak && replicated && persistent && !drain" false
+          add_group soak-noreplicas "(${filter}) && soak && !replicated && !persistent && !drain" test-chaos "(${filter}) && soak && !replicated && !persistent && !drain" false
+          add_group soak-noreplicas-persistent "(${filter}) && soak && !replicated && persistent && !drain" test-chaos "(${filter}) && soak && !replicated && persistent && !drain" false
           add_group drain "(${filter}) && drain" test-chaos-drain "(${filter}) && drain" true
         fi
 
