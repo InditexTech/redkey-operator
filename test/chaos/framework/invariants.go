@@ -51,15 +51,10 @@ type AllowedRobinError struct {
 }
 
 // AllowedRobinErrors is the allowlist of the invariant "no ERROR line in Robin's log". Every entry says why the line
-// is expected and which issue tracks it; an entry is removed when its issue is closed.
-var AllowedRobinErrors = []AllowedRobinError{
-	{
-		Pattern: regexp.MustCompile(`^Cluster reconciliation error: .*Operation cannot be fulfilled on statefulsets\.apps ` +
-			`.*the object has been modified`),
-		Reason: "an optimistic-concurrency conflict on the StatefulSet, which the next reconcile retries " +
-			"(InditexTech/redkey-robin#168)",
-	},
-}
+// is expected and which issue tracks it; an entry is removed when its issue is closed. It is empty: the conflict on
+// the StatefulSet was retried and lowered to a WARN by InditexTech/redkey-robin#168, and the errors that Robin
+// handles and retries by InditexTech/redkey-robin#174 (#230).
+var AllowedRobinErrors []AllowedRobinError
 
 // allowedRobinError returns the entry of the allowlist that the line matches, or nil.
 func allowedRobinError(line RobinLogLine) *AllowedRobinError {
@@ -121,12 +116,34 @@ func unquote(s string) string {
 }
 
 // NormalizeAnomaly replaces in a message what changes from one occurrence to another (node IDs, addresses and
-// numbers), so that the occurrences of the same anomaly are counted together.
+// numbers), so that the occurrences of the same anomaly are counted together, and keeps it on one line (OneLine).
 func NormalizeAnomaly(s string) string {
+	s = OneLine(s)
 	s = nodeIDs.ReplaceAllString(s, "<id>")
 	s = addresses.ReplaceAllString(s, "<ip>")
 	s = podName.ReplaceAllString(s, "<pod>")
 	return numbers.ReplaceAllString(s, "N")
+}
+
+// OneLine keeps a message of several lines on one: its first line, which says what failed, and its last one, which
+// says why. An error of Robin that carries the output of redis-cli (rebalance, fix) is quoted by slog with its line
+// breaks, and the reason is what redis-cli prints at the end (`*** clusterManagerAtomicMoveSlots: reply error`). An
+// ANOMALY line with line breaks was grouped by chaoslog by its first line only, and printed the rest as stray lines
+// of the job log (#230).
+func OneLine(s string) string {
+	var lines []string
+	for l := range strings.SplitSeq(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	switch len(lines) {
+	case 0:
+		return ""
+	case 1:
+		return lines[0]
+	}
+	return lines[0] + " … " + lines[len(lines)-1]
 }
 
 // RedisCrash is a crash report of Redis (REDIS BUG REPORT).
