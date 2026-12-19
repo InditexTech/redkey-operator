@@ -5,11 +5,14 @@
 // Command chaoslog summarizes the logs of the jobs of the chaos suite: for every kind of window, the worst usage
 // of each client limit (gap, failed writes, failed in a row) and how many windows used more than a fraction of
 // a limit or all of it, and how long the recoveries took. It is how the limits are calibrated and the
-// recoveries bounded (redkey-operator#160 and #161), with the log of the job as the only input:
+// recoveries bounded (redkey-operator#160 and #161), with the log of the job as the only input. It also lists the
+// anomalies that the specs found in the logs of Robin and Redis (ANOMALY lines), and the windows that used more than
+// the hot fraction of a limit (redkey-operator#211):
 //
 //	gh run view <run> --log                       (or the log that the Summary of the job links to)
 //	go run ./test/chaos/hack/chaoslog job1.log job2.log
 //	go run ./test/chaos/hack/chaoslog -hot 0.5 -over=false < job.log
+//	go run ./test/chaos/hack/chaoslog -report anomalies job.log
 package main
 
 import (
@@ -31,7 +34,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	hot := fs.Float64("hot", 0.7, "fraction of a limit above which a window counts as hot")
 	over := fs.Bool("over", true, "list the windows that used more than a limit")
 	recovery := fs.Bool("recovery", true, "print how long the recoveries took")
+	report := fs.String("report", "all", "what to print: limits (usage and recoveries), anomalies (anomalies of the "+
+		"logs and hot windows) or all")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *report != "all" && *report != "limits" && *report != "anomalies" {
+		say(stderr, "-report is not all, limits or anomalies: %s\n", *report)
 		return 2
 	}
 
@@ -49,14 +58,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	say(stdout, "## Client limits: worst usage per kind of window (%d windows)\n\n%s\n",
-		len(summary.Windows), summary.UsageTable(*hot))
-	if *over {
-		say(stdout, "## Windows over a limit\n\n%s\n", summary.OverTable())
+	if *report != "anomalies" {
+		say(stdout, "## Client limits: worst usage per kind of window (%d windows)\n\n%s\n",
+			len(summary.Windows), summary.UsageTable(*hot))
+		if *over {
+			say(stdout, "## Windows over a limit\n\n%s\n", summary.OverTable())
+		}
+		if *recovery {
+			say(stdout, "## Recovery: time back since the first fault, time waited and exposure of a shard without "+
+				"a linked replica (%d windows)\n\n%s\n", len(summary.Recoveries), summary.RecoveryTable())
+		}
 	}
-	if *recovery {
-		say(stdout, "## Recovery: time back since the first fault, time waited and exposure of a shard without "+
-			"a linked replica (%d windows)\n\n%s", len(summary.Recoveries), summary.RecoveryTable())
+	if *report != "limits" {
+		say(stdout, "## Anomalies in the logs of Robin and Redis\n\n%s\n", summary.AnomalyTable())
+		say(stdout, "## Windows over %.0f %% of a limit\n\n%s", 100**hot, summary.HotTable(*hot))
 	}
 	return 0
 }

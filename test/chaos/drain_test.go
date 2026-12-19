@@ -131,10 +131,11 @@ func drainSpecs(bigdata bool) func() {
 		})
 
 		AfterEach(func() {
-			fx.teardown()
+			// The teardown fails a spec whose end-of-spec invariants do not hold; the nodes are restored anyway.
 			if restore != nil {
-				restore()
+				defer restore()
 			}
+			fx.teardown()
 		})
 
 		// bigdataDone logs how long a window took with the dataset and requires that no Redis container was

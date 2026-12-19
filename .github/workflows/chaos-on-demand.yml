@@ -65,6 +65,11 @@ on:
         description: Multiplies every client limit (CHAOS_CLIENT_LIMITS_FACTOR), for a slower runner
         type: string
         default: '1'
+      invariants:
+        description: What a spec that passed does when an end-of-spec invariant does not hold (CHAOS_INVARIANTS)
+        type: choice
+        options: [enforce, warn, off]
+        default: enforce
 
 env:
   OPERATOR_VERSION: test-chaos
@@ -102,6 +107,7 @@ jobs:
         INPUT_SEED: ${{ inputs.seed }}
         INPUT_LIMITS: ${{ inputs.client-limits }}
         INPUT_FACTOR: ${{ inputs.limits-factor }}
+        INPUT_INVARIANTS: ${{ inputs.invariants }}
         INPUT_BIGDATA_MIB: ${{ inputs.bigdata-mib }}
       run: |
         fail() { echo "::error::$1"; exit 1; }
@@ -180,6 +186,7 @@ jobs:
         # What the specs do when an input is empty, which the summary says instead of leaving it blank.
         limits_mode="${INPUT_LIMITS:-enforce}"
         limits_factor="${INPUT_FACTOR:-1}"
+        invariants_mode="${INPUT_INVARIANTS:-enforce}"
         soak_each="${INPUT_SOAK:-20m}"
         bigdata_mib="${INPUT_BIGDATA_MIB:-256}"
         any_soak=0
@@ -264,6 +271,7 @@ jobs:
           echo "### Configuration"
           echo
           echo "- Client limits: \`${limits_mode}\` x \`${limits_factor}\` (the client limits and the bounds of the recoveries)"
+          echo "- End-of-spec invariants: \`${invariants_mode}\`"
           if [[ "${any_soak}" -eq 1 ]]; then
             echo "- Soak duration: \`${soak_each}\` per soak spec"
           fi
@@ -293,6 +301,7 @@ jobs:
       CHAOS_SOAK_DURATION: ${{ inputs.soak-duration }}
       CHAOS_CLIENT_LIMITS: ${{ inputs.client-limits }}
       CHAOS_CLIENT_LIMITS_FACTOR: ${{ inputs.limits-factor }}
+      CHAOS_INVARIANTS: ${{ inputs.invariants }}
       CHAOS_BIGDATA_MIB: ${{ inputs.bigdata-mib }}
       CHAOS_TIMEOUT: 320m
       # A failed spec leaves its namespace, which is where the diagnostics are collected from.
@@ -389,6 +398,7 @@ jobs:
           echo "- Operator: \`${GITHUB_REF_NAME}\` at \`$(git rev-parse --short HEAD)\`"
           echo "- Robin: \`${ROBIN_REF}\` at \`${ROBIN_SHA:0:12}\`"
           echo "- Client limits: \`${CHAOS_CLIENT_LIMITS:-enforce}\` x \`${CHAOS_CLIENT_LIMITS_FACTOR:-1}\`"
+          echo "- End-of-spec invariants: \`${CHAOS_INVARIANTS:-enforce}\`"
           if [[ "${GROUP_NAME}" == soak* ]]; then
             echo "- Soak duration: \`${CHAOS_SOAK_DURATION:-20m}\` per soak spec"
           fi
@@ -409,6 +419,14 @@ jobs:
               grep -a 'LIMITS WARNING' "${log}" | head -n 30 || true
               echo '```'
             fi
+            invariant_warnings="$(grep -ac 'INVARIANTS WARNING' "${log}" || true)"
+            if [[ "${invariant_warnings}" -gt 0 ]]; then
+              echo
+              echo "**${invariant_warnings} end-of-spec invariant warnings** (the specs did not fail on them):"
+              echo '```'
+              grep -a 'INVARIANTS WARNING' "${log}" | head -n 30 || true
+              echo '```'
+            fi
             if grep -aq 'DRAIN second eviction' "${log}"; then
               echo
               echo "Node drains:"
@@ -423,7 +441,17 @@ jobs:
               echo
               echo '<details><summary>Client limits and recoveries per kind of window</summary>'
               echo
-              go run ./test/chaos/hack/chaoslog "${log}" | sed 's/^## /### /' || true
+              go run ./test/chaos/hack/chaoslog -report limits "${log}" | sed 's/^## /### /' || true
+              echo
+              echo '</details>'
+            fi
+            # The WARN and ERROR lines of Robin, the crashes of Redis and the failed ASM tasks of every spec, and
+            # the windows that came close to a limit: what a green run hides (#211). A help too.
+            if grep -aqE '^\s*(ANOMALY|LIMITS) ' "${log}"; then
+              echo
+              echo '<details><summary>Anomalies of the logs and windows close to a limit</summary>'
+              echo
+              go run ./test/chaos/hack/chaoslog -report anomalies "${log}" | sed 's/^## /### /' || true
               echo
               echo '</details>'
             fi

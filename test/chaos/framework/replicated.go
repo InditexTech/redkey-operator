@@ -219,6 +219,9 @@ func (m MigrationTask) String() string {
 		m.Pod, m.ID, m.Operation, m.State, m.Slots, m.Source, m.Destination)
 }
 
+// Done reports whether the task no longer moves data: it completed, was canceled or failed.
+func (m MigrationTask) Done() bool { return migrationDone(m.State) }
+
 // migrationDone lists the states of a task that no longer moves data.
 func migrationDone(state string) bool {
 	switch strings.ToLower(state) {

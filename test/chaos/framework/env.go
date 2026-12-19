@@ -49,6 +49,11 @@ const (
 	// EnvClientLimitsFactor multiplies every client limit (a number greater than 0, e.g. 2), for a
 	// runner that is slower than the one the limits were calibrated on.
 	EnvClientLimitsFactor = "CHAOS_CLIENT_LIMITS_FACTOR"
+	// EnvInvariants sets what a spec that passed does when an invariant does not hold at its end (an open ASM task,
+	// an ERROR line of Robin that the allowlist does not accept, a crash of Redis that no fault caused, a
+	// Progressing condition that is not True/Idle): "enforce" (the default) fails the spec, "warn" only logs it and
+	// "off" skips the checks.
+	EnvInvariants = "CHAOS_INVARIANTS"
 	// EnvBallastKeys and EnvBallastSize set the data without TTL that the specs of the clusters with replicas
 	// write before each spec: how many keys, and the size of each value in bytes (DefaultBallastKeys and
 	// DefaultBallastSize when unset).
@@ -183,4 +188,16 @@ func GetClientLimitsFactor() float64 {
 		}
 	}
 	return 1
+}
+
+// GetInvariantsMode returns what a spec does when an invariant does not hold at its end.
+func GetInvariantsMode() InvariantsMode {
+	switch InvariantsMode(strings.ToLower(os.Getenv(EnvInvariants))) {
+	case InvariantsWarn:
+		return InvariantsWarn
+	case InvariantsOff:
+		return InvariantsOff
+	default:
+		return InvariantsEnforce
+	}
 }

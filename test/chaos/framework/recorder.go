@@ -28,7 +28,7 @@ import (
 )
 
 // EnvArtifactsDir is the directory where the suite records the logs and events of each namespace while its spec runs,
-// and a snapshot of the cluster when the spec fails (redkey-operator#207). Empty records nothing.
+// and a snapshot of the cluster when the spec fails (redkey-operator#207). Empty records into a temporary directory.
 const EnvArtifactsDir = "CHAOS_ARTIFACTS_DIR"
 
 const (
@@ -43,9 +43,32 @@ const (
 	snapshotExecTimeout = 30 * time.Second
 )
 
-// ArtifactsDir returns the directory of EnvArtifactsDir, or "" when it is not set.
+// ArtifactsDir returns the directory of EnvArtifactsDir. When it is not set, it is a temporary directory of the
+// process: the end-of-spec invariants read the logs of Robin and Redis from the recording (#211), and the recording of
+// a spec that passes is removed anyway. It is "" only when that directory cannot be created.
 func ArtifactsDir() string {
-	return os.Getenv(EnvArtifactsDir)
+	if dir := os.Getenv(EnvArtifactsDir); dir != "" {
+		return dir
+	}
+	tempArtifactsOnce.Do(func() {
+		if dir, err := os.MkdirTemp("", "redkey-chaos-"); err == nil {
+			tempArtifactsDir = dir
+		}
+	})
+	return tempArtifactsDir
+}
+
+var (
+	tempArtifactsOnce sync.Once
+	tempArtifactsDir  string
+)
+
+// RemoveTempArtifactsDirIfEmpty removes the temporary directory of ArtifactsDir when no failed spec left a recording
+// in it.
+func RemoveTempArtifactsDirIfEmpty() {
+	if tempArtifactsDir != "" {
+		_ = os.Remove(tempArtifactsDir) // fails, and keeps it, when it is not empty
+	}
 }
 
 // NamespaceRecorder follows the logs of every container of every pod of a namespace, and its events, into files, from
@@ -65,7 +88,7 @@ type NamespaceRecorder struct {
 }
 
 // StartNamespaceRecorder starts recording the namespace under ArtifactsDir()/<namespace>. It returns nil, which
-// every method accepts, when EnvArtifactsDir is not set.
+// every method accepts, when there is no directory to record into.
 func StartNamespaceRecorder(ctx context.Context, clientset kubernetes.Interface, namespace string) *NamespaceRecorder {
 	base := ArtifactsDir()
 	if base == "" {

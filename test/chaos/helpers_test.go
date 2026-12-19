@@ -86,15 +86,33 @@ func setupChaosNamespaceWith(prefix string, opts framework.ClusterOptions) *core
 	return namespace
 }
 
-// teardownChaosNamespace stops k6 (if running), collects diagnostics on failure, and deletes the
-// namespace unless preservation is requested for a failed spec.
+// teardownChaosNamespace checks the end-of-spec invariants of a spec that passed, stops k6 (if running), collects
+// diagnostics on failure, and deletes the namespace unless preservation is requested for a failed spec. A spec whose
+// invariants do not hold fails once its namespace is cleaned up, so that it does not leave it behind.
 func teardownChaosNamespace(namespace *corev1.Namespace, k6DepName string) {
 	namespaceName := ""
 	if namespace != nil {
 		namespaceName = namespace.Name
 	}
 
-	if CurrentSpecReport().Failed() && namespaceName != "" {
+	var endErr error
+	if namespaceName != "" {
+		check := !CurrentSpecReport().Failed() && framework.GetInvariantsMode() != framework.InvariantsOff
+		var problems []string
+		if check {
+			By("checking the end-of-spec invariants")
+			problems = checkEndOfSpecLive(namespaceName)
+		}
+		// The anomalies of the logs are printed for every spec; the recorder is stopped first so that they are
+		// complete.
+		logProblems := checkEndOfSpecLogs(stopRecording(namespaceName))
+		if check {
+			endErr = endOfSpecError(namespaceName, append(problems, logProblems...))
+		}
+	}
+	failed := CurrentSpecReport().Failed() || endErr != nil
+
+	if failed && namespaceName != "" {
 		snapshotRecording(namespaceName)
 		collectDiagnostics(namespaceName)
 	}
@@ -102,15 +120,16 @@ func teardownChaosNamespace(namespace *corev1.Namespace, k6DepName string) {
 		Expect(framework.StopK6Load(ctx, k8sClientset, namespaceName, k6DepName)).To(Succeed(),
 			"failed to clean up k6 deployment %s in namespace %s", k6DepName, namespaceName)
 	}
-	finishRecording(namespaceName)
-	if skipDeleteNamespace && CurrentSpecReport().Failed() {
+	finishRecordingKeeping(namespaceName, failed)
+	if skipDeleteNamespace && failed {
 		GinkgoWriter.Printf(
 			"CHAOS_KEEP_NAMESPACE_ON_FAILED is set and spec failed — preserving namespace %s for inspection\n",
 			namespaceName)
-		return
+	} else {
+		Expect(framework.DeleteNamespace(ctx, k8sClient, namespace)).To(Succeed(),
+			"failed to clean up namespace %s", namespaceName)
 	}
-	Expect(framework.DeleteNamespace(ctx, k8sClient, namespace)).To(Succeed(),
-		"failed to clean up namespace %s", namespaceName)
+	Expect(endErr).NotTo(HaveOccurred())
 }
 
 // startK6OrFail starts a k6 load deployment and fails the test if it errors.

@@ -29,6 +29,7 @@ var (
 	soakFaults  = regexp.MustCompile(`^SOAK (.+?): (\d+) faults during it, done in `)
 	recoveryRe  = regexp.MustCompile(`^RECOVERY (.+?): (?:back (\S+) after the first fault, )?waited (\S+) \(`)
 	redundancy  = regexp.MustCompile(`^REDUNDANCY (.+?): (\S+) from the first fault`)
+	anomalyRe   = regexp.MustCompile(`^ANOMALY (\S+) (.+?) x(\d+): (.*)$`)
 	podName     = regexp.MustCompile(`redis-cluster-\d+`)
 	primaryName = regexp.MustCompile(`\b\d+ primaries\b`)
 	replicaName = regexp.MustCompile(`\b\d+ replicas per primary\b`)
@@ -71,6 +72,8 @@ type RecoverySample struct {
 type LogSummary struct {
 	Windows    []WindowUsage
 	Recoveries []RecoverySample
+	// Anomalies are the ANOMALY lines, one per spec and kind (see Anomaly).
+	Anomalies []Anomaly
 }
 
 // ReadChaosLog adds to the summary what the log of a chaos job says. Lines that are not of interest are skipped,
@@ -113,6 +116,11 @@ func (s *LogSummary) ReadChaosLog(r io.Reader) error {
 				sample.Waited, _ = parseOptionalDuration(m[3])
 				s.Recoveries = append(s.Recoveries, sample)
 				recovered = m[1]
+			}
+		case strings.HasPrefix(line, "ANOMALY "):
+			if m := anomalyRe.FindStringSubmatch(line); m != nil {
+				n, _ := strconv.Atoi(m[3])
+				s.Anomalies = append(s.Anomalies, Anomaly{Source: m[1], Kind: m[2], Count: n, Msg: m[4]})
 			}
 		case strings.HasPrefix(line, "REDUNDANCY "):
 			if m := redundancy.FindStringSubmatch(line); m != nil && len(s.Recoveries) > 0 {
@@ -231,15 +239,25 @@ func (s *LogSummary) UsageTable(hot float64) string {
 
 // OverTable lists the windows that used more than all of a limit, with their faults.
 func (s *LogSummary) OverTable() string {
+	return s.windowsAbove(1, "No window used more than its limit.\n")
+}
+
+// HotTable lists the windows that used more than hot of a limit, with their faults: those that the next change of
+// timing could take over it.
+func (s *LogSummary) HotTable(hot float64) string {
+	return s.windowsAbove(hot, fmt.Sprintf("No window used more than %s of a limit.\n", percent(hot)))
+}
+
+func (s *LogSummary) windowsAbove(fraction float64, none string) string {
 	var over []WindowUsage
 	for _, w := range s.Windows {
-		if w.Worst() > 1 {
+		if w.Worst() > fraction {
 			over = append(over, w)
 		}
 	}
-	sort.Slice(over, func(i, j int) bool { return over[i].Worst() > over[j].Worst() })
+	sort.SliceStable(over, func(i, j int) bool { return over[i].Worst() > over[j].Worst() })
 	if len(over) == 0 {
-		return "No window used more than its limit.\n"
+		return none
 	}
 	var b strings.Builder
 	b.WriteString("| Window | faults | gap | failed | streak |\n| --- | ---: | ---: | ---: | ---: |\n")
@@ -325,4 +343,69 @@ func triple(values []float64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%.1f / %.1f / %.1f s", Percentile(values, 50), Percentile(values, 95), Percentile(values, 100))
+}
+
+// AnomalyTable groups the ANOMALY lines by source, kind and message: how many times it happened and in how many
+// specs. The errors and the crashes first, then the most frequent.
+func (s *LogSummary) AnomalyTable() string {
+	type group struct {
+		Anomaly
+		specs int
+	}
+	byKey := map[[3]string]*group{}
+	for _, a := range s.Anomalies {
+		key := [3]string{a.Source, a.Kind, a.Msg}
+		g := byKey[key]
+		if g == nil {
+			g = &group{Anomaly: Anomaly{Source: a.Source, Kind: a.Kind, Msg: a.Msg}}
+			byKey[key] = g
+		}
+		g.Count += a.Count
+		g.specs++
+	}
+	if len(byKey) == 0 {
+		return "No anomaly in the logs of Robin and Redis.\n"
+	}
+	groups := make([]*group, 0, len(byKey))
+	for _, g := range byKey {
+		groups = append(groups, g)
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		ri, rj := anomalyRank(groups[i].Kind), anomalyRank(groups[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
+		if groups[i].Count != groups[j].Count {
+			return groups[i].Count > groups[j].Count
+		}
+		return groups[i].Source+groups[i].Kind+groups[i].Msg < groups[j].Source+groups[j].Kind+groups[j].Msg
+	})
+	var b strings.Builder
+	b.WriteString("| Source | Kind | Message | times | specs |\n| --- | --- | --- | ---: | ---: |\n")
+	for _, g := range groups {
+		fmt.Fprintf(&b, "| %s | %s | %s | %d | %d |\n", g.Source, g.Kind, markdownCell(g.Msg), g.Count, g.specs)
+	}
+	return b.String()
+}
+
+// anomalyRank orders the kinds of anomaly: what fails a spec, what the allowlist or a fault explains, the rest.
+func anomalyRank(kind string) int {
+	switch {
+	case kind == AnomalyError || kind == AnomalyCrash:
+		return 0
+	case strings.HasPrefix(kind, AnomalyError) || strings.HasPrefix(kind, AnomalyCrash):
+		return 1
+	case kind == "task":
+		return 2
+	}
+	return 3
+}
+
+// markdownCell keeps a message in its cell of a table: a pipe would end it.
+func markdownCell(s string) string {
+	const maxCell = 300
+	if len(s) > maxCell {
+		s = s[:maxCell] + "..."
+	}
+	return strings.ReplaceAll(s, "|", "\\|")
 }

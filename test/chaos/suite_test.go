@@ -94,6 +94,7 @@ var _ = SynchronizedAfterSuite(
 		if cancel != nil {
 			cancel()
 		}
+		framework.RemoveTempArtifactsDirIfEmpty()
 	},
 	func() {},
 )
