@@ -12,14 +12,12 @@
 #                 single-node Kind cluster;
 #   - noreplicas: the older scenarios for clusters without replicas, on another single-node cluster, so
 #                 that the two groups of scenarios take about the same time;
-#   - soak:       the soak spec for an ephemeral cluster with replicas, alone on its runner, so that nothing else
-#                 competes with it for the CPU;
-#   - soak-persistent: the soak spec for a persistent cluster with replicas, on its own runner;
-#   - soak-noreplicas: the soak spec for an ephemeral cluster without replicas, on its own runner;
-#   - soak-noreplicas-persistent: the soak spec for a persistent cluster without replicas, on its own runner.
-#                 Each soak spec has a job of its own, so a full run takes about soak-duration plus the set-up and
-#                 not twice that, a soak can last up to 5 hours, and one that fails or is cut does not take the
-#                 other with it (#210);
+#   - soak-replicas-ephemeral, soak-replicas-persistent, soak-noreplicas-ephemeral and
+#     soak-noreplicas-persistent: the soak spec of each kind of cluster (with or without replicas, ephemeral or
+#                 persistent), each alone on its runner, so that nothing else competes with it for the CPU. Each
+#                 soak spec has a job of its own, so a full run takes about soak-duration plus the set-up and not
+#                 twice that, a soak can last up to 5 hours, and one that fails or is cut does not take the other
+#                 with it (#210). The names say both axes, like replicas and noreplicas (#221);
 #   - drain:      the node drains, on a Kind cluster with 1 control plane and 7 workers;
 #   - smoke:      the level of the same name, a handful of representative specs of every area, all on one
 #                 single-node cluster. It is the only group of its level: smoke is not split by replicas.
@@ -38,7 +36,7 @@ on:
         type: string
         default: main
       level:
-        description: "What to run. full: every spec (the replicas, noreplicas, soak, soak-persistent, soak-noreplicas, soak-noreplicas-persistent and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only those groups (soak runs each of the four soaks as its own job). bigdata: the specs with a large dataset (bigdata-mib per primary), which full does not run"
+        description: "What to run. full: every spec (the replicas, noreplicas, soak-replicas-ephemeral, soak-replicas-persistent, soak-noreplicas-ephemeral, soak-noreplicas-persistent and drain groups, each as its own job), what a release needs. smoke: a handful of representative specs, one job. soak or drain: only those groups (soak runs each of the four soaks as its own job). bigdata: the specs with a large dataset (bigdata-mib per primary), which full does not run"
         type: choice
         options: [full, smoke, soak, drain, bigdata]
         default: full
@@ -246,9 +244,9 @@ jobs:
         else
           add_group replicas "(${filter}) && replicated && !soak && !drain" test-chaos "(${filter}) && replicated && !soak && !drain" false
           add_group noreplicas "(${filter}) && !replicated && !soak && !drain" test-chaos "(${filter}) && !replicated && !soak && !drain" false
-          add_group soak "(${filter}) && soak && replicated && !persistent && !drain" test-chaos "(${filter}) && soak && replicated && !persistent && !drain" false
-          add_group soak-persistent "(${filter}) && soak && replicated && persistent && !drain" test-chaos "(${filter}) && soak && replicated && persistent && !drain" false
-          add_group soak-noreplicas "(${filter}) && soak && !replicated && !persistent && !drain" test-chaos "(${filter}) && soak && !replicated && !persistent && !drain" false
+          add_group soak-replicas-ephemeral "(${filter}) && soak && replicated && !persistent && !drain" test-chaos "(${filter}) && soak && replicated && !persistent && !drain" false
+          add_group soak-replicas-persistent "(${filter}) && soak && replicated && persistent && !drain" test-chaos "(${filter}) && soak && replicated && persistent && !drain" false
+          add_group soak-noreplicas-ephemeral "(${filter}) && soak && !replicated && !persistent && !drain" test-chaos "(${filter}) && soak && !replicated && !persistent && !drain" false
           add_group soak-noreplicas-persistent "(${filter}) && soak && !replicated && persistent && !drain" test-chaos "(${filter}) && soak && !replicated && persistent && !drain" false
           add_group drain "(${filter}) && drain" test-chaos-drain "(${filter}) && drain" true
         fi
@@ -275,7 +273,9 @@ jobs:
         } >> "$GITHUB_STEP_SUMMARY"
 
   chaos:
-    name: Chaos (${{ matrix.name }})
+    # Only the group: the graph of a run shows the jobs under "Matrix: chaos" and cuts their names at about 22
+    # characters, so a prefix would make two soak groups look the same (#221).
+    name: ${{ matrix.name }}
     needs: plan
     runs-on: ubuntu-24.04
     # The longest a hosted runner can run is 6 hours; the suite gets what is left after the builds
