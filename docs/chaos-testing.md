@@ -398,6 +398,36 @@ record and the evidence of the old one would be lost. A pod that Kubernetes dele
 eviction, a drain) takes its evidence with it in the same way: a panic or a restart in the window in
 which that happens is not seen.
 
+#### End-of-spec invariants
+
+Some defects leave no trace in what the client sees: an ASM task that Redis retries for hours, an
+error that Robin logs and recovers from, a crash of Redis in a window that the probe rode out. So a spec
+that passed checks, before its namespace is deleted, what the cluster and the logs of its namespace say
+(#211):
+
+- **No open ASM task.** No live Redis pod lists a task of `CLUSTER MIGRATION STATUS ALL` that is not
+  completed, canceled or failed. The message lists the tasks.
+- **Progressing is `True/Idle`.** The Redkey applies no configuration.
+- **No `ERROR` line of Robin** outside an explicit allowlist (`AllowedRobinErrors` in
+  `test/chaos/framework/invariants.go`), in any run of its container. Every entry of the allowlist says
+  why the line is expected; an error that Robin recovers from but should not log as an error has an
+  issue to lower its level, and its entry goes when the issue is closed.
+- **No crash of Redis that no fault caused.** A crash report (`REDIS BUG REPORT`) in any run of a Redis
+  container is a failure unless the client that crashed it ran `DEBUG` (the `crash` abrupt fault).
+
+The first two wait up to two minutes for the last reconcile. The last two read the logs that the
+[recorder](#reading-the-result) wrote, which is why the suite always records: without
+`CHAOS_ARTIFACTS_DIR` it records into a temporary directory. A failed invariant fails the spec after
+its namespace was cleaned up (or kept, with `CHAOS_KEEP_NAMESPACE_ON_FAILED`), with its recording and
+diagnostics like any failure. `CHAOS_INVARIANTS=warn` logs the violations (`INVARIANTS WARNING`) and lets
+the spec pass, to calibrate the allowlist; `off` skips the checks.
+
+Every spec, failed or not, also prints the anomalies of its namespace, one `ANOMALY` line per kind:
+the `WARN` and `ERROR` lines of Robin grouped by message (and by error for the errors, with the node
+IDs, addresses and numbers replaced), the crash reports of Redis (`crash`, or `crash (injected)`) and
+the failed or canceled ASM tasks that the nodes keep (`task`). The summary of a job puts them together
+(see [Reading the result](#reading-the-result)), so a run that passes shows what it hid.
+
 #### Recovery time
 
 The client limits say what the clients saw; the recovery says how long the cluster took. Every
@@ -871,6 +901,7 @@ gh workflow run chaos-on-demand.yml --ref feature/my-operator-branch -f label=ab
 | `seed` | *(empty)* | `CHAOS_SEED`. Empty picks a random one, which every job prints at the start and in its summary; start the workflow again with it to replay the same faults. |
 | `client-limits` | `enforce` | `CHAOS_CLIENT_LIMITS`: `enforce`, `warn` or `off`. |
 | `limits-factor` | `1` | `CHAOS_CLIENT_LIMITS_FACTOR`. |
+| `invariants` | `enforce` | `CHAOS_INVARIANTS`: `enforce`, `warn` or `off` (see [End-of-spec invariants](#end-of-spec-invariants)). |
 | `bigdata-mib` | *(empty, 256)* | `CHAOS_BIGDATA_MIB`: MiB of data per primary of the `bigdata` level. |
 
 A first job, `Plan`, validates the inputs and counts the specs that the filter selects (the level
@@ -1020,15 +1051,18 @@ label and the filter, the specs of each group with what depends on the inputs (`
 `replicas: 5 specs, 256 MiB per primary`), and a *Configuration* section with the mode and factor of the limits
 (`client-limits`, `limits-factor`: the client limits and the bounds of the recoveries), the soak duration
 when a soak group runs and the data per primary when a group has bigdata specs. A value that was left empty is
-shown with what the specs do then (`enforce`, 1, 20m, 256 MiB).
+shown with what the specs do then (`enforce`, 1, 20m, 256 MiB). It also gives the mode of the
+[end-of-spec invariants](#end-of-spec-invariants) (`invariants`).
 
 The summary of each job lists the Ginkgo result (`Ran N of M Specs`, the failed specs), the
 operator and Robin commits, the seed, the limits, the soak duration in the soak jobs, the data per primary in the
-jobs that run bigdata specs, the client limit warnings and, in the drain job, the outcome of
-each second eviction. A collapsed section, *Client limits and recoveries per kind of window*, has the
-tables of [Calibrating from the logs](#calibrating-from-the-logs) for that job, so a run that passes
-leaves its data without anyone downloading its log; to put several jobs together, give their logs to
-`chaoslog` at once.
+jobs that run bigdata specs, the client limit warnings, the invariant warnings and, in the drain job, the
+outcome of each second eviction. A collapsed section, *Client limits and recoveries per kind of window*,
+has the tables of [Calibrating from the logs](#calibrating-from-the-logs) for that job, so a run that passes
+leaves its data without anyone downloading its log; another, *Anomalies of the logs and windows close to a
+limit*, groups the `ANOMALY` lines of its specs (how many times and in how many specs; what fails a spec
+first) and lists the windows that used more than 70 % of a limit. To put several jobs together, give their
+logs to `chaoslog` at once (`-report limits`, `-report anomalies`, or both by default).
 
 When a job fails or is cancelled it uploads the artifact `chaos-<group>-<run id>` (kept for 14 days):
 
@@ -1082,13 +1116,14 @@ of `workflow_dispatch` themselves can only be tried once the workflow is on the 
 | `CHAOS_K6_VUS` | `10` | Number of k6 virtual users generating load. |
 | `CHAOS_CLIENT_LIMITS` | `enforce` | What a spec of the clusters with replicas does when the client probe saw more than its [limits](#client-limits), or a recovery took more than its [bounds](#recovery-time): `enforce` fails it, `warn` only logs `LIMITS WARNING`, `off` skips the check. |
 | `CHAOS_CLIENT_LIMITS_FACTOR` | `1` | Number greater than 0 that multiplies every client limit and every bound of a recovery, for a runner slower than the one they were calibrated on (for example `2`). |
+| `CHAOS_INVARIANTS` | `enforce` | What a spec that passed does when an [end-of-spec invariant](#end-of-spec-invariants) does not hold (an open ASM task, Progressing not `True/Idle`, an `ERROR` line of Robin outside the allowlist, a crash of Redis that no fault caused): `enforce` fails it, `warn` logs `INVARIANTS WARNING` and lets it pass, `off` skips the checks. The `ANOMALY` lines are printed in every mode. |
 | `CHAOS_TIMEOUT` | `180m` (`120m` with `TEST_PARALLEL_PROCESS` above 1) | Time limit of the whole Ginkgo run, as a Go duration. Raise it when the soak lasts hours (for example `CHAOS_TIMEOUT=330m`). |
 | `CHAOS_BIGDATA_MIB` | `256` | MiB of data on each primary of the [`bigdata` specs](#large-datasets-label-bigdata-replicated), in a cluster of three primaries. The recovery timeouts grow in proportion above 256. |
 | `CHAOS_BALLAST_KEYS`, `CHAOS_BALLAST_SIZE` | `60000`, `1024` | Number of keys without TTL that the regular specs write before each spec, and the size of each value in bytes. |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |
-| `CHAOS_ARTIFACTS_DIR` | *(unset)* | Absolute directory where the suite records, for each namespace, the logs of every container and the events from the start of its spec, and a snapshot of the cluster when the spec fails (see the `recordings/` [artifacts](#running-it-on-github)). The recording of a spec that passes is removed. Unset records nothing. |
+| `CHAOS_ARTIFACTS_DIR` | *(unset)* | Absolute directory where the suite records, for each namespace, the logs of every container and the events from the start of its spec, and a snapshot of the cluster when the spec fails (see the `recordings/` [artifacts](#running-it-on-github)). The recording of a spec that passes is removed. Unset records into a temporary directory, which the [end-of-spec invariants](#end-of-spec-invariants) read; the suite prints where the recording of a failed spec is. |
 | `TEST_PARALLEL_PROCESS` | `1` | Number of parallel Ginkgo processes. Each process runs a scenario in its own isolated namespace with a dedicated operator, so higher values require proportionally more cluster resources. |
 | `REDIS_IMAGE_UPGRADE` | `redis:8.10-alpine` | Image the Rolling N+1 upgrade scenarios of clusters with replicas move the cluster to. |
 | `LABEL` | *(unset)* | Ginkgo label filter (`load`, `nopurge`, `topology`, `replicated`, `drain`, `chaos`, ...). The `bigdata` specs run only when it names `bigdata`: any other filter gets `&& !bigdata`. |
@@ -1096,9 +1131,9 @@ of `workflow_dispatch` themselves can only be tried once the workflow is on the 
 ## Diagnosing failures
 
 When a spec fails, the suite prints a diagnostics block containing the cluster phase and conditions,
-the pod inventory, and the last log lines of the operator, Redis, Robin and k6 pods. With
-`CHAOS_ARTIFACTS_DIR` set, the whole logs of every container from the start of the spec, its events and a
-snapshot of the cluster taken at the failure are in `<dir>/<namespace>/` (the suite prints where). Set
+the pod inventory, and the last log lines of the operator, Redis, Robin and k6 pods. The whole logs of every
+container from the start of the spec, its events and a snapshot of the cluster taken at the failure are in
+`<dir>/<namespace>/`, under `CHAOS_ARTIFACTS_DIR` or a temporary directory (the suite prints where). Set
 `CHAOS_KEEP_NAMESPACE_ON_FAILED=true` to keep the failed namespace alive and inspect it directly:
 
 ```shell

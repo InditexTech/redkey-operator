@@ -172,3 +172,14 @@ func TestPercentile(t *testing.T) {
 		t.Error("the input must not be reordered")
 	}
 }
+
+func TestHotTableListsTheWindowsOverTheHotFractionOfALimit(t *testing.T) {
+	s := readSample(t)
+	hot := s.HotTable(0.7)
+	if strings.Count(hot, "\n") != 2+3 || !strings.Contains(hot, "| the whole soak | - | 69 % | 37 % | 100 % |") {
+		t.Fatalf("hot windows:\n%s\nwant the two over their limit and the soak that used all of its streak", hot)
+	}
+	if strings.Contains(s.OverTable(), "the whole soak") {
+		t.Fatal("a window that used all of a limit, and not more, is over it")
+	}
+}

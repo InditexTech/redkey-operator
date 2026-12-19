@@ -47,9 +47,28 @@ func snapshotRecording(namespace string) {
 	framework.WriteFailureSnapshot(ctx, k8sClient, k8sClientset, namespace, clusterName, rec.recorder.Dir())
 }
 
+// stopRecording stops following the logs and the events of the namespace, so that what was recorded is complete, and
+// returns where it is. The recording is kept until finishRecording.
+func stopRecording(namespace string) string {
+	recordingsMu.Lock()
+	rec := recordings[namespace]
+	recordingsMu.Unlock()
+	if rec == nil {
+		return ""
+	}
+	rec.recorder.Stop()
+	return rec.recorder.Dir()
+}
+
 // finishRecording stops the recording of the namespace: it keeps it, with the snapshot, when the spec failed, and
 // removes it when the spec passed. A second call does nothing.
 func finishRecording(namespace string) {
+	finishRecordingKeeping(namespace, CurrentSpecReport().Failed())
+}
+
+// finishRecordingKeeping is finishRecording for a spec that keep says whether it failed: the end-of-spec invariants
+// fail it only after its namespace is cleaned up.
+func finishRecordingKeeping(namespace string, keep bool) {
 	recordingsMu.Lock()
 	rec := recordings[namespace]
 	delete(recordings, namespace)
@@ -57,7 +76,7 @@ func finishRecording(namespace string) {
 	if rec == nil {
 		return
 	}
-	if !CurrentSpecReport().Failed() {
+	if !keep {
 		rec.recorder.Discard()
 		return
 	}

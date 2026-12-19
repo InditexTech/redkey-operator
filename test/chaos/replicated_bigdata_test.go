@@ -83,8 +83,9 @@ var _ = Describe("Chaos with replicas, larger datasets (3 primaries, 1 replica)"
 		})
 
 		AfterEach(func() {
+			// The teardown fails a spec whose end-of-spec invariants do not hold; what was changed is restored anyway.
+			defer restore()
 			fx.teardown()
-			restore()
 		})
 
 		// newFixture creates the cluster with primaries primaries and the dataset, and starts the load.

@@ -99,16 +99,19 @@ func TestCopyBoundedCutsTheLog(t *testing.T) {
 	}
 }
 
-func TestNamespaceRecorderIsOffWithoutArtifactsDir(t *testing.T) {
+func TestNamespaceRecorderRecordsIntoATemporaryDirWithoutArtifactsDir(t *testing.T) {
 	t.Setenv(EnvArtifactsDir, "")
 	r := StartNamespaceRecorder(context.Background(), fake.NewClientset(), "ns")
-	if r != nil {
-		t.Fatal("recorder started without CHAOS_ARTIFACTS_DIR")
+	if r == nil {
+		t.Fatal("no recorder without CHAOS_ARTIFACTS_DIR: the end-of-spec invariants read its logs")
 	}
-	r.Stop()
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(r.Dir())) })
+	if filepath.Base(r.Dir()) != "ns" || !strings.HasPrefix(r.Dir(), os.TempDir()) {
+		t.Fatalf("dir = %q, want <temporary dir>/ns", r.Dir())
+	}
 	r.Discard()
-	if r.Dir() != "" {
-		t.Fatal("nil recorder has a directory")
+	if _, err := os.Stat(r.Dir()); !os.IsNotExist(err) {
+		t.Fatalf("the recording of a spec that passed was kept: %v", err)
 	}
 }
 
