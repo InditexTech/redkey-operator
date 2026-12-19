@@ -1,0 +1,25 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_f41827983501d7 71
+Dockerfile
+  s_00d6d1a4b466b8::t_8e7377237f90bd 10-20,49
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_f9d56fb5bace5f 796-797
+test/chaos/k6.Dockerfile
+  s_00d6d1a4b466b8::t_1ddfaf138292a3 8-18,23-28,31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e13516d28e53da18c1f91e6975006adc07cb5dec",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
