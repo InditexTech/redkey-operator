@@ -7,6 +7,7 @@ package chaos
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -200,6 +201,59 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 			It(fmt.Sprintf("finishes after %s while the reserve pod synchronizes from it (ephemeral)", abruptDesc(kind, true)),
 				Label("abrupt"), func() { reserveFault(kind, true) })
 		}
+
+		// The Redis of the old primary of a shard hangs right after the coordinated failover that hands the shard to
+		// the reserve pod, as in run 50189908213: the only thing left to do with that pod is to recycle it, and the
+		// upgrade must not wait for it (redkey-robin#146) nor for the liveness probe to restart it (redkey-robin#147).
+		It("finishes when the old primary of a shard hangs right after its coordinated failover (ephemeral)",
+			Label("hang"), func() {
+				fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-up-%d", GinkgoParallelProcess()),
+					framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false))
+				fx.startLoad()
+				start := time.Now()
+				sequence, recorder := fx.startUpgrade()
+
+				By("arming a hang in the primary that the first shard step hands over")
+				var victim string
+				Eventually(func() bool {
+					rec, err := e2e.GetUpgradeRecord(ctx, k8sClient, fx.ns(), clusterName)
+					if err != nil || rec == nil || rec.Final || rec.Phase != "Transfer" {
+						return false
+					}
+					for _, o := range rec.Source {
+						pod := fmt.Sprintf("%s-%d", clusterName, o)
+						out, _, err := e2e.ExecInPodContext(ctx, fx.ns(), pod, framework.RedisContainer, "redis-cli role | head -n 1")
+						if err == nil && strings.TrimSpace(out) == "master" {
+							victim = pod
+							return true
+						}
+					}
+					return false
+				}, 10*time.Minute, 300*time.Millisecond).Should(BeTrue(), "no shard step was seen before its failover")
+				f := injected{pod: victim, abrupt: framework.AbruptHang, guarded: true}
+				var err error
+				f.uid, err = framework.PodUID(ctx, k8sClientset, fx.ns(), victim)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(framework.HangRedisWhenReplica(ctx, fx.ns(), victim)).To(Succeed())
+
+				By(fmt.Sprintf("waiting for %s to hang after the failover", victim))
+				Eventually(func() bool {
+					return !framework.RedisAnswers(ctx, fx.ns(), victim)
+				}, 10*time.Minute, 200*time.Millisecond).Should(BeTrue(), "%s never stopped answering", victim)
+				fx.markFault()
+				uid, err := framework.PodUID(ctx, k8sClientset, fx.ns(), victim)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(uid).To(Equal(f.uid), "%s was replaced before it hung: the hang came too late", victim)
+				GinkgoWriter.Printf("HANG %s: the old primary of the shard stopped answering after the failover\n", victim)
+
+				fx.awaitFaults([]injected{f})
+				fx.waitRecovered("the upgrade with the old primary of a shard hung after its failover")
+				expectUpgradeNeverWentBack(recorder.Stop(), sequence)
+				fx.expectUpgradeDone()
+				fx.checkProbe("upgrade with the old primary hung after its failover", start, time.Now(),
+					framework.LimitsOperation, 1)
+				fx.finish()
+			})
 
 		It("finishes when Robin restarts during the final handover of the extra pods (persistent)", func() {
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-upp-%d", GinkgoParallelProcess()),

@@ -209,21 +209,25 @@ These specs inject them:
 | Kill | The pod is deleted with a grace period of 0 | The container gets a SIGKILL and the StatefulSet creates the pod again, with a new IP. |
 | OOM kill | `maxmemory 0` and `DEBUG POPULATE` beyond the memory limit of the container | The kernel kills the container, which restarts in the same pod like a crash (and, on an ephemeral cluster, the pod is recreated). The spec refuses to run on a pod without a memory limit. |
 | Partition | `iptables` DROP rules between the pod and the other Redis pods, for four node timeouts (at least 20 s) | The pod keeps running and serving clients, but the cluster cannot reach it until the rules are lifted. |
+| Hang (`Label: hang`) | `DEBUG SLEEP` of 10 minutes, run in the background of the container | Redis answers neither clients nor the cluster bus, while its pod stays Running and Ready (the readiness probe is a TCP check, which the kernel answers). The liveness probe (a `PING`, redkey-robin#147) restarts the container in about a minute: a persistent node comes back in the same pod, and on an ephemeral cluster the restart guard keeps Redis down and Robin recreates the pod. |
 
 Where they run (each on a replica and on a primary unless it says otherwise):
 
-- **Ready cluster, ephemeral:** the four faults, and one spec with every fault on a replica and on a
-  primary once, in a seeded random order. The replica must take over the shard of a primary that
+- **Ready cluster, ephemeral:** the four faults, a hang of a primary, and one spec with every fault but the hang on a
+  replica and on a primary once, in a seeded random order. The replica must take over the shard of a primary that
   was lost.
-- **Ready cluster, persistent:** the four faults on a primary and the crash and the kill on a replica.
+- **Ready cluster, persistent:** the four faults and a hang on a primary, and the crash and the kill on a replica.
   A persistent node keeps its identity and its volume, so it may come back before the cluster starts
   a failover: a promotion is not required, the data and the roles must be right afterwards.
 - **Scale-up:** each fault on the source primary of a migration, while the rebalance is held in
   progress.
 - **Scale-down:** a kill and a crash of a primary of a kept shard that is being moved from an ordinal
   the shrink removes.
-- **Upgrade:** each fault on a reserve pod while it synchronizes.
-- **Soak:** half of the faults it injects are abrupt and are drawn from these.
+- **Upgrade:** each fault on a reserve pod while it synchronizes, and a hang of the old primary of a shard right after
+  the coordinated failover that hands its shard to the reserve, as in run 50189908213: a loop in the pod checks its
+  role every 50 ms and blocks Redis as soon as it is a replica, because Robin recycles the pod a second or two after
+  the failover. The upgrade must recycle it without waiting for it (redkey-robin#146).
+- **Soak:** half of the faults it injects are abrupt and are drawn from these, the hang excepted.
 
 They require the same as the other specs. They cannot require every acknowledged write to survive:
 Redis replicates asynchronously, a persistent node fsyncs its AOF once a second, and a primary on the
@@ -231,7 +235,8 @@ wrong side of a partition accepts writes until it notices. They also prove that 
 injected the way it says: the pod has a new UID (kill, and a crash or an OOM kill on an ephemeral
 cluster, where the pod is recreated), the previous run of the container ended with the `OOMKilled`
 reason (OOM kill) or a non-zero exit code (crash) on a persistent one, or another node flags the
-isolated one as failing, or the isolated one flags another (partition). The kubelet sometimes restarts a container without reporting
+isolated one as failing, or the isolated one flags another (partition), or Redis stops answering `PING` and, on a Ready
+cluster, the kubelet records a failed liveness probe (hang). The kubelet sometimes restarts a container without reporting
 how the previous run ended; the spec then takes the restart as the proof and logs a `NOTE`.
 
 **The partition** is not a `NetworkPolicy`: on Kind (kindnet) it blocks new connections but not the
@@ -269,6 +274,7 @@ recovery with the limits of that kind of window:
 | A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source; or a primary killed without grace | 3 node timeouts | 2, plus 26 per fault | 6 |
 | A primary whose container crashes or is OOM-killed (an ephemeral pod is recreated; a persistent one restarts in place) | 3 node timeouts | 2, plus 77 per fault | 6 |
 | A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 36 per fault | 6 |
+| A primary whose Redis hangs (the liveness probe restarts it) | 4 node timeouts | 2, plus 12 per fault | 6 |
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
 | An upgrade or a change of the topology with no fault; the `forced` specs have a window of two operations (the undo of an upgrade that cannot start and the upgrade after it, or two upgrades in a row) and count one fault | 3 node timeouts | 8, plus 8 per fault | 6 |
@@ -420,6 +426,7 @@ lose data.
 | A replica deleted, or an abrupt fault on a replica | 8 | 6.5 | 8 | 82.8 s / 65.6 s / 80.8 s |
 | A primary lost (deleted, killed, with Robin or the operator), or cut off from the cluster | 5.5 | 4.5 | 5.5 | 54.4 s / 42.1 s / 52.5 s |
 | A primary whose container crashes or is OOM-killed | 8 | 5 | 8 | 82.8 s / 51.8 s / 81.1 s |
+| A primary whose Redis hangs | 10 | 5 | 10 | 106.2 s / 37.8 s / 100.7 s (Kind, not yet on a runner) |
 | An upgrade with a fault on the reserve pod | 13 | 12 | 13 | 133.8 s / 121.8 s / 132.1 s |
 | An operation of a spec with a fault in it | 13 | 13 | 13 | 132.7 s / 131.7 s / 131.2 s (the upgrade with a reserve pod deleted: 123.8 s / 109.7 s / 122.1 s) |
 | A scale-down in which a primary of a kept shard crashes | 4 | 4 | 4 | 34.5 s / 33.4 s / 33.2 s |
@@ -927,9 +934,9 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 68 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 61 specs. |
+| Everything | `chaos` | 76 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 69 specs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
-| Cluster | `replicated` | 54 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
+| Cluster | `replicated` | 62 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
 | | `r2` | 1 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
 | | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
@@ -937,9 +944,10 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | | `scale-up` | 7 | A scale-up interrupted by faults. |
 | | `scale-down` | 5 | A scale-down interrupted by faults. |
 | | `replicas` | 3 | Changing the replicas per primary (1 → 2 → 1). |
-| | `upgrade` | 8 | A Rolling N+1 upgrade with faults. |
-| Kind of fault | `abrupt` | 27 | Crash of Redis, kill without grace, OOM and network partition. |
-| Storage | `persistent` | 9 | Clusters with persistent volumes. |
+| | `upgrade` | 14 | A Rolling N+1 upgrade with faults. |
+| Kind of fault | `abrupt` | 29 | Crash of Redis, kill without grace, OOM, network partition and hang. |
+| | `hang` | 3 | The Redis of a primary hangs: on a Ready ephemeral and persistent cluster, and the old primary of a shard right after its failover in an upgrade. |
+| Storage | `persistent` | 10 | Clusters with persistent volumes. |
 | Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
 | Environment | `drain` | 4 | Node drains: 2 with the regular dataset and 2 with a large one (`bigdata`). They need the Kind cluster with 7 workers, so they run in their own job. |
 | Size | `bigdata` | 7 | A replica, a primary, an upgrade, a scale-up, a scale-down and two node drains with a large dataset. Only `level=bigdata` and `LABEL=bigdata` run them; see [Large datasets](#large-datasets-label-bigdata-replicated). |

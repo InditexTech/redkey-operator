@@ -110,6 +110,15 @@ var (
 		Gap: 3, FailedBase: 2, FailedPerFault: 36, Streak: 6,
 		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
 	}
+	// LimitsHungPrimary is for a window in which the Redis of a primary hangs: clients wait for it like for a node
+	// that is cut off, until the cluster fails it over, and the liveness probe restarts its container about a
+	// minute later (redkey-robin#147). In an ephemeral cluster the restart guard keeps Redis down and Robin
+	// recreates the pod, so the window lasts that minute more than the one of a crash.
+	// A write to the hung node waits for the client's timeout (5 s), so the gap is two of them before the failover.
+	LimitsHungPrimary = ClientLimits{
+		Gap: 4, FailedBase: 2, FailedPerFault: 12, Streak: 6,
+		Recovery: RecoveryBounds{Back: 10, Waited: 5, Exposure: 10, PerFault: true},
+	}
 	// LimitsReserveFault is for an upgrade in which an abrupt fault hits the reserve pod that is
 	// synchronizing: the handover of the shard waits for it, so the window is longer than the one of
 	// a graceful deletion, but no client is meant to notice more than a few writes.

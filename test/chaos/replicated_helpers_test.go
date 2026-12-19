@@ -616,6 +616,8 @@ func abruptDesc(kind framework.AbruptKind, primary bool) string {
 		return role + " killed without grace"
 	case framework.AbruptOOM:
 		return "an OOM kill of " + role
+	case framework.AbruptHang:
+		return "a hang of " + role
 	default:
 		return "a partition of " + role
 	}
@@ -666,6 +668,8 @@ func abruptLimits(kind framework.AbruptKind, primary bool) framework.ClientLimit
 		return framework.LimitsAbruptReplicaFault
 	case kind == framework.AbruptPartition:
 		return framework.LimitsPartitionedPrimary
+	case kind == framework.AbruptHang:
+		return framework.LimitsHungPrimary
 	case kind == framework.AbruptCrash || kind == framework.AbruptOOM:
 		return framework.LimitsRestartedPrimary
 	default:
@@ -896,7 +900,7 @@ func (fx *replicatedFixture) injectOne(pod string, abrupt framework.AbruptKind) 
 	switch abrupt {
 	case framework.AbruptKill:
 		f.uid, err = framework.KillPod(ctx, k8sClientset, fx.ns(), pod)
-	case framework.AbruptCrash, framework.AbruptOOM:
+	case framework.AbruptCrash, framework.AbruptOOM, framework.AbruptHang:
 		f.restarts, err = framework.RedisRestarts(ctx, k8sClientset, fx.ns(), pod)
 		if err == nil {
 			f.uid, err = framework.PodUID(ctx, k8sClientset, fx.ns(), pod)
@@ -904,9 +908,13 @@ func (fx *replicatedFixture) injectOne(pod string, abrupt framework.AbruptKind) 
 		if err == nil {
 			f.guarded, err = framework.RestartGuarded(ctx, k8sClientset, fx.ns(), pod)
 		}
-		if err == nil && abrupt == framework.AbruptCrash {
+		switch {
+		case err != nil:
+		case abrupt == framework.AbruptCrash:
 			err = framework.CrashRedis(ctx, fx.ns(), pod)
-		} else if err == nil {
+		case abrupt == framework.AbruptHang:
+			err = framework.HangRedis(ctx, fx.ns(), pod)
+		default:
 			err = framework.OOMKillRedis(ctx, k8sClientset, fx.ns(), pod)
 		}
 	case framework.AbruptPartition:
@@ -1062,6 +1070,15 @@ func (fx *replicatedFixture) awaitFaults(faults []injected) {
 			default:
 				Expect(end.ExitCode).NotTo(BeZero(), "%s ended cleanly: it did not crash", f.pod)
 			}
+		case framework.AbruptHang:
+			// The liveness probe restarts the container; an ephemeral one stays down (the restart guard) and Robin
+			// recreates the pod, or recycles it before that when it is the old primary of an upgrade step.
+			if f.guarded {
+				Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), f.pod, f.uid, podReplaceBudget)).To(Succeed())
+				continue
+			}
+			_, err := framework.WaitRedisRestarted(ctx, k8sClientset, fx.ns(), f.pod, f.restarts, podReplaceBudget)
+			Expect(err).NotTo(HaveOccurred())
 		case framework.AbruptPartition:
 			Expect(f.partition.Wait(ctx, fx.partitionDuration()+2*time.Minute)).To(Succeed())
 		default:
