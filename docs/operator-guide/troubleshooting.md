@@ -85,6 +85,13 @@ blocked`). The step in progress, with the pods the shard moves from and to, is i
 - **A failover does not complete.** A coordinated `CLUSTER FAILOVER` needs the shard's primary to
   be reachable and a majority of primaries to vote. Check the [nodes command](#gathering-nodes-information)
   for nodes in `fail` state.
+- **Two pods of the step claim the same slots** (`waiting for the cluster to agree on pod N, which has
+  the highest config epoch` in the reason). The primary of the shard being upgraded is cut off from the
+  other nodes and Redis promoted its replica, or a failover is in progress: both claim the slots of the
+  shard until they can talk again, and then the cluster gives them to the pod with the higher config
+  epoch by itself. Nothing has to be done; if the reason lasts, look for a network problem between the
+  Redis pods (`cluster nodes` on each one shows which nodes it cannot reach). Robins before
+  InditexTech/redkey-robin#152 reported this as `Rolling upgrade: blocked`.
 - **The upgrade was started by Robin 0.2.x** (`cannot resume an upgrade started by an older Robin`
   in the logs, substatus `DrainingNode`, `MovingLastSlots` or `RollingUpdate` without the
   ConfigMap). Restore the previous Robin image until the upgrade finishes, then update Robin.
