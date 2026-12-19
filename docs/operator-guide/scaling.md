@@ -147,6 +147,15 @@ surviving replica (lowest ordinals first), and drains the others.
    coordinated `CLUSTER FAILOVER` (no data moves; a short write pause and `MOVED` redirections on
    that shard). Without this, the shrink would delete a serving primary and the cluster would
    depend on Redis' automatic failover, with errors until it completes.
+
+   A kept shard can have no pod at all on a surviving ordinal: its primary and its replicas sit on
+   the ordinals the shrink deletes, for instance after a failover moved the primary there and the
+   pod on the surviving ordinal came back empty. In a cluster with replicas, a surviving primary
+   that owns no slots then becomes a replica of that shard (substatus `AttachingReplicas`) and,
+   once it has finished its full synchronisation, takes the shard over with the same coordinated
+   failover: a change of replicas moves no slot. In a cluster without replicas the shard is drained
+   onto that primary in the next step instead, because a replica there could take the shard over by
+   itself while its primary is cut off and lose the writes acknowledged meanwhile.
 2. **Drain the outgoing primaries** ⚠️ *(`TRYAGAIN` window)*. Robin runs a weighted
    rebalance giving the kept primaries weight `1` and every other primary weight `0`, moving
    all the slots of the dropped shards away. Transient errors are retried with backoff.

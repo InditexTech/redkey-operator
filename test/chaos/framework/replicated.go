@@ -7,6 +7,7 @@ package framework
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +132,36 @@ func DeletePodNamed(ctx context.Context, clientset kubernetes.Interface, namespa
 	return uid, nil
 }
 
+// holdFinalizer keeps a pod that HoldPodTerminating deletes in the API.
+const holdFinalizer = "chaos.redkey.inditex.dev/hold"
+
+// HoldPodTerminating deletes a pod with its grace period and keeps it Terminating, by a finalizer, until release is
+// called: its containers stop, as in a node drain whose pod takes long to go, and the StatefulSet does not create it
+// again meanwhile. It returns the UID the pod had and release, which removes the finalizer (and is safe to call
+// twice, also from a cleanup).
+func HoldPodTerminating(
+	ctx context.Context, clientset kubernetes.Interface, namespace, name string,
+) (types.UID, func() error, error) {
+	patch := []byte(fmt.Sprintf(`{"metadata":{"finalizers":[%q]}}`, holdFinalizer))
+	if _, err := clientset.CoreV1().Pods(namespace).Patch(ctx, name, types.MergePatchType, patch,
+		metav1.PatchOptions{}); err != nil {
+		return "", nil, fmt.Errorf("adding a finalizer to pod %s: %w", name, err)
+	}
+	release := func() error {
+		_, err := clientset.CoreV1().Pods(namespace).Patch(context.WithoutCancel(ctx), name, types.MergePatchType,
+			[]byte(`{"metadata":{"finalizers":null}}`), metav1.PatchOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	uid, err := DeletePodNamed(ctx, clientset, namespace, name)
+	if err != nil {
+		return "", release, err
+	}
+	return uid, release, nil
+}
+
 // WaitPodReplaced waits until a pod with the given name exists with a UID other than old and is
 // Running and Ready: the StatefulSet recreated it and Kubernetes considers it ready.
 func WaitPodReplaced(
@@ -235,13 +266,26 @@ func ParseMigrationStatus(pod, output string) []MigrationTask {
 func ActiveMigrationTasks(
 	ctx context.Context, clientset kubernetes.Interface, namespace, clusterName string,
 ) ([]MigrationTask, error) {
+	tasks, err := MigrationTasks(ctx, clientset, namespace, clusterName)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(tasks, func(t MigrationTask) bool { return migrationDone(t.State) }), nil
+}
+
+// MigrationTasks returns every atomic slot migration task that the live Redis pods of the cluster list, finished ones
+// included: a node keeps the tasks that it ran, so they tell whether an operation moved slots. Pods that cannot be
+// queried are skipped.
+func MigrationTasks(
+	ctx context.Context, clientset kubernetes.Interface, namespace, clusterName string,
+) ([]MigrationTask, error) {
 	pods, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: RedisPodsSelector(clusterName),
 	})
 	if err != nil {
 		return nil, err
 	}
-	var active []MigrationTask
+	var tasks []MigrationTask
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		if pod.DeletionTimestamp != nil || !e2e.IsPodReady(pod) {
@@ -253,11 +297,7 @@ func ActiveMigrationTasks(
 		if err != nil {
 			continue
 		}
-		for _, t := range ParseMigrationStatus(pod.Name, stdout) {
-			if !migrationDone(t.State) {
-				active = append(active, t)
-			}
-		}
+		tasks = append(tasks, ParseMigrationStatus(pod.Name, stdout)...)
 	}
-	return active, nil
+	return tasks, nil
 }

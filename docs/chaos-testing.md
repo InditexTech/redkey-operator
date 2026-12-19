@@ -145,6 +145,21 @@ from it, and reset the live primaries (redkey-robin#121), and covered the slots 
 `redis-cli --cluster fix` through it, so it took the slots of a live primary with no migration (redkey-robin#123).
 It needs a Robin with both fixes.
 
+### Scale-down without replicas, drained primary deleted (`Label: chaos, scale-down, persistent`)
+
+A persistent cluster without replicas, with 4 primaries, is scaled down to 3 under k6 load and the client probe.
+The atomic slot migrations are held in progress, and once the drain of `redis-cluster-3` has started its pod is
+deleted with its grace period and held `Terminating` for 90 s by a finalizer, as a node drain whose pod takes long to
+go: its Redis is down, Robin does not count it, and the StatefulSet does not create it again meanwhile. In the second
+spec Robin is deleted with it. The specs require the StatefulSet to keep its 4 pods while the pod is held, since the
+drained primary still owns slots; then the pod comes back on its volume, the drain ends, and they require the cluster
+to recover with 3 pods, no atomic slot migration left on any node, every acknowledged write in the cluster, and the
+client within the limits of an operation without replicas.
+
+It replays run 50189982234: Robin completed the scale-down because the pods that answered were as many as the target,
+and the slots of the drained primary were never served again (redkey-robin#144); the import that the drain had
+started stayed for hours (redkey-robin#153). Both specs fail with a Robin without those fixes.
+
 ### Clusters with replicas (`Label: chaos, replicated`)
 
 The scenarios above create ephemeral clusters **without replicas**. The `replicated` scenarios
@@ -186,6 +201,7 @@ is bounded instead by the client limits: the specs log what the probe saw (`PROB
 | `scale-down` | **4→3 primaries, 1 replica.** Coordinated failovers first place two primaries on the ordinals the StatefulSet shrink removes; Robin must fail a kept shard over to a surviving replica. A probe requires that **no node that serves slots is ever flagged failing, terminating or gone**. Three cases: no fault; Robin restarted at the failover (the `FailingOver` substatus, or the first sign in the topology); Robin restarted while an atomic slot migration (ASM) is in progress. |
 | `scale-up` | **3→4 primaries, 1 replica.** The migrations are held in progress and a replica, and in another case the *source primary* of a migration, is deleted. Redis fails the source over to its replica and the orphaned migration completes against it. |
 | `replicas` | **1→2→1 replicas per primary.** Robin is restarted while a new replica synchronizes; when the number goes back to 1 every shard must keep one synchronized replica, not only the right number of pods. |
+| `replicas, r2` | **2→1 replicas per primary, 3 primaries.** A coordinated failover moves the primary of a shard onto a removed ordinal, so the shard has no pod that survives the shrink, and with Robin and the operator down the old primary is recreated empty. Robin must hand the shard to that empty pod by replication and a coordinated failover (redkey-robin#148): the slot ranges must not change and no node may list an atomic slot migration that the operation started. It replays run 50189930533, where the shard was drained with a rebalance that also moved slot 0 to another shard. |
 | `upgrade` | **Rolling N+1 upgrade.** A reserve pod deleted while it synchronizes (ephemeral), and Robin restarted in the final handover of the shard served by the extra pods (persistent). The recorded partition never increases, the extra pods are added once, the upgrade record ConfigMap is gone at the end, and the slot ranges and keys are unchanged. |
 | `forced` | **A forced configuration recovers an upgrade that cannot start** (3×1, `replicated, upgrade, forced`). The upgrade is to an image that does not exist, so its extra pods stay in `ImagePullBackOff` and it stays in `Upgrading/AddingExtraNode`; the next change is sent with `redkey.inditex.dev/config-force-apply` in the same update (redkey-robin#42, redkey-operator#186). Five specs: the **original image** (ephemeral and persistent: the stuck config is `Superseded`, the forced one carries `config-forced` and is `Applied`, the StatefulSet is back to its size and image, no pod that served was restarted (same UIDs), the annotation is gone from the `Redkey`, and every control key and every write the probe saw acknowledged is in the cluster); **another valid image** (ephemeral and persistent: the undo is followed by an upgrade that runs to the end with the usual checks, and a persistent cluster reuses the PVCs the extra pods left, which are retained as in the product defaults); and **an upgrade that has moved shards** (ephemeral): a change forced while it synchronizes must wait, the upgrade is never `Superseded`, and the forced configuration starts after it ends. The report of no progress is asserted in two of the four specs that start from an upgrade that cannot start (the persistent one that forces the original image and the ephemeral one that forces another image): the update that starts the upgrade carries `spec.robin.config.reconciler.noProgressThresholdSeconds: 60` (redkey-operator#196, redkey-robin#140), the `Redkey` must show `Progressing=False/NoProgress` once the threshold has passed since the update and never before, with a message that says `Upgrading/AddingExtraNode` and names the extra pods in `ImagePullBackOff`, and the correction is forced after that. The other two force it at once, with the default threshold of one hour, because forcing does not depend on the report. Every spec requires `Progressing=True/Idle` once the cluster has recovered. |
 | `abrupt` | **Abrupt faults** (see below): a crash, a pod killed without grace, an OOM kill and a network partition, on a Ready cluster, during a scale-up, a scale-down and an upgrade. |
@@ -934,20 +950,20 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 76 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 69 specs. |
+| Everything | `chaos` | 79 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 72 specs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
-| Cluster | `replicated` | 62 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
-| | `r2` | 1 | Two replicas per primary. |
+| Cluster | `replicated` | 63 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
+| | `r2` | 2 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
 | | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
 | Area | `ready` | 6 | Faults on a Ready cluster. |
 | | `scale-up` | 7 | A scale-up interrupted by faults. |
-| | `scale-down` | 5 | A scale-down interrupted by faults. |
-| | `replicas` | 3 | Changing the replicas per primary (1 → 2 → 1). |
+| | `scale-down` | 7 | A scale-down interrupted by faults, with replicas and, persistent, without them. |
+| | `replicas` | 4 | Changing the replicas per primary (1 → 2 → 1, and 2 → 1). |
 | | `upgrade` | 14 | A Rolling N+1 upgrade with faults. |
 | Kind of fault | `abrupt` | 29 | Crash of Redis, kill without grace, OOM, network partition and hang. |
 | | `hang` | 3 | The Redis of a primary hangs: on a Ready ephemeral and persistent cluster, and the old primary of a shard right after its failover in an upgrade. |
-| Storage | `persistent` | 10 | Clusters with persistent volumes. |
+| Storage | `persistent` | 12 | Clusters with persistent volumes. |
 | Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
 | Environment | `drain` | 4 | Node drains: 2 with the regular dataset and 2 with a large one (`bigdata`). They need the Kind cluster with 7 workers, so they run in their own job. |
 | Size | `bigdata` | 7 | A replica, a primary, an upgrade, a scale-up, a scale-down and two node drains with a large dataset. Only `level=bigdata` and `LABEL=bigdata` run them; see [Large datasets](#large-datasets-label-bigdata-replicated). |

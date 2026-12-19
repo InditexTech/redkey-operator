@@ -6,6 +6,7 @@ package chaos
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -357,6 +358,114 @@ var _ = Describe("Chaos with replicas: replicas per primary 1 to 2 to 1 (ephemer
 			setReplicas(1)
 			fx.waitRecovered("going back to one replica per primary")
 			fx.checkProbe("replicas 1 to 2 to 1", start, time.Now(), framework.LimitsReplicaFault, 1)
+			fx.finish()
+		})
+	})
+
+// A change of replicas must move no slot (redkey-robin#148). Going from two replicas per primary to one removes
+// the three highest ordinals, and when the primary of a shard and both its replicas are on them, the shard has no
+// pod that survives the shrink. In run 50189930533 Robin drained such a shard with a rebalance onto a surviving pod
+// that had come back empty, and the rebalance also moved a slot between two kept shards. The surviving empty pod
+// must take the shard by replication and a coordinated failover instead.
+var _ = Describe("Chaos with replicas: replicas per primary 2 to 1 (ephemeral, 3 primaries)",
+	Label("chaos", "replicated", "replicas", "r2"), func() {
+		var fx *replicatedFixture
+
+		AfterEach(func() { fx.teardown() })
+
+		It("hands a shard with no surviving pod to a surviving empty pod without moving slots", func() {
+			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-r21-%d", GinkgoParallelProcess()),
+				framework.ReplicatedClusterOptions(clusterName, "", 3, 2, false))
+			fx.startLoad()
+			const survivors = 6 // 3 primaries with 1 replica each
+			ordinal := func(pod string) int {
+				var o int
+				_, err := fmt.Sscanf(pod[len(clusterName)+1:], "%d", &o)
+				Expect(err).NotTo(HaveOccurred())
+				return o
+			}
+
+			By("finding a shard whose replicas are both on ordinals that the shrink removes")
+			t := fx.topology()
+			var owner e2e.RedisPodState
+			var removed []e2e.RedisPodState
+			for _, o := range t.SlotOwners() {
+				replicas := t.ReplicasOf(o.Myself.ID)
+				if ordinal(o.Pod) < survivors && len(replicas) == 2 &&
+					ordinal(replicas[0].Pod) >= survivors && ordinal(replicas[1].Pod) >= survivors {
+					owner, removed = o, replicas
+					break
+				}
+			}
+			Expect(removed).To(HaveLen(2), "no shard has both replicas on removed ordinals: %s", t)
+			shard := owner.SlotRange()
+
+			By(fmt.Sprintf("moving the primary of [%s] from %s to %s, on a removed ordinal",
+				shard, owner.Pod, removed[0].Pod))
+			_, stderr, err := e2e.ExecInPodContext(ctx, fx.ns(), removed[0].Pod, framework.RedisContainer,
+				"redis-cli cluster failover")
+			Expect(err).NotTo(HaveOccurred(), "CLUSTER FAILOVER on %s: %s", removed[0].Pod, stderr)
+			Eventually(func(g Gomega) {
+				t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
+				g.Expect(err).NotTo(HaveOccurred())
+				served, found := t.OwnerOf(shard)
+				g.Expect(found).To(BeTrue())
+				g.Expect(served.Pod).To(Equal(removed[0].Pod))
+				g.Expect(t.ReplicasOf(served.Myself.ID)).To(HaveLen(2))
+			}, 2*time.Minute, time.Second).Should(Succeed(), "the coordinated failover did not complete")
+			baseline, err := framework.MigrationTasks(ctx, k8sClientset, fx.ns(), clusterName)
+			Expect(err).NotTo(HaveOccurred())
+
+			// With Robin down, the old primary (now a replica on a surviving ordinal) is recreated empty, as a node
+			// drain or a fault would leave it, and the change of replicas is requested. When Robin comes back the
+			// shard has no pod on a surviving ordinal, and the recreated pod is a surviving primary without slots.
+			// The operator is stopped too, or it would start Robin again, and it is started before Robin so that the
+			// first cycle of Robin finds the change pending: a Robin with nothing to apply attaches the empty pod
+			// to the shard that lacks a replica, which is not the case of the run.
+			By("stopping the operator and Robin")
+			Expect(framework.ScaleOperatorDown(ctx, k8sClientset, fx.ns())).To(Succeed())
+			Expect(framework.ScaleRobinDown(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
+			configs, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
+			Expect(err).NotTo(HaveOccurred())
+			start := time.Now()
+			By(fmt.Sprintf("recreating %s empty", owner.Pod))
+			uid, err := framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), owner.Pod)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(framework.WaitPodReplaced(ctx, k8sClientset, fx.ns(), owner.Pod, uid, podReplaceBudget)).To(Succeed())
+			By("changing to one replica per primary")
+			Expect(framework.UpdateRedkey(ctx, k8sClient, fx.ns(), clusterName, func(c *redkeyv1beta1.Redkey) {
+				c.Spec.ReplicasPerPrimary = 1
+			})).To(Succeed())
+			fx.replicas = 1
+			By("starting the operator and waiting for the new configuration, then Robin")
+			Expect(framework.ScaleOperatorUp(ctx, k8sClientset, fx.ns())).To(Succeed())
+			Eventually(func() int {
+				current, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
+				if err != nil {
+					return len(configs)
+				}
+				return len(current)
+			}, 2*time.Minute, time.Second).Should(BeNumerically(">", len(configs)), "the operator created no configuration")
+			Expect(framework.ScaleRobinUp(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
+
+			fx.waitRecovered("replicas 2 to 1 with a shard that has no surviving pod")
+			served, found := fx.topology().OwnerOf(shard)
+			Expect(found).To(BeTrue(), "no node serves [%s]", shard)
+			Expect(ordinal(served.Pod)).To(BeNumerically("<", survivors))
+
+			By("verifying that no slot was migrated")
+			tasks, err := framework.MigrationTasks(ctx, k8sClientset, fx.ns(), clusterName)
+			Expect(err).NotTo(HaveOccurred())
+			var migrated []framework.MigrationTask
+			for _, task := range tasks {
+				if !slices.ContainsFunc(baseline, func(b framework.MigrationTask) bool { return b.ID == task.ID }) {
+					migrated = append(migrated, task)
+				}
+			}
+			Expect(migrated).To(BeEmpty(), "the change of replicas migrated slots")
+
+			fx.checkProbe("replicas 2 to 1 with a shard that has no surviving pod", start, time.Now(),
+				framework.LimitsOperation, 1)
 			fx.finish()
 		})
 	})
