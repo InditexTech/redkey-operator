@@ -183,3 +183,14 @@ func TestHotTableListsTheWindowsOverTheHotFractionOfALimit(t *testing.T) {
 		t.Fatal("a window that used all of a limit, and not more, is over it")
 	}
 }
+
+func TestAnomalyTableCutsALongMessageInTheMiddle(t *testing.T) {
+	msg := "Rebalance failed during scale up: " + strings.Repeat("redis-cli output ", 40) +
+		"*** clusterManagerAtomicMoveSlots: reply error"
+	s := LogSummary{Anomalies: []Anomaly{{Source: "robin", Kind: "ERROR", Count: 1, Msg: msg}}}
+	table := s.AnomalyTable()
+	if !strings.Contains(table, "| Rebalance failed during scale up: ") ||
+		!strings.Contains(table, " … ") || !strings.Contains(table, "clusterManagerAtomicMoveSlots: reply error |") {
+		t.Fatalf("table:\n%s\nwant the start and the end of the message", table)
+	}
+}

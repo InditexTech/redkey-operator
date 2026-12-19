@@ -409,9 +409,10 @@ that passed checks, before its namespace is deleted, what the cluster and the lo
   completed, canceled or failed. The message lists the tasks.
 - **Progressing is `True/Idle`.** The Redkey applies no configuration.
 - **No `ERROR` line of Robin** outside an explicit allowlist (`AllowedRobinErrors` in
-  `test/chaos/framework/invariants.go`), in any run of its container. Every entry of the allowlist says
-  why the line is expected; an error that Robin recovers from but should not log as an error has an
-  issue to lower its level, and its entry goes when the issue is closed.
+  `test/chaos/framework/invariants.go`), in any run of its container. Robin logs as an `ERROR` only what
+  needs a person; a failure that it retries is a `WARN` (InditexTech/redkey-robin#174). The allowlist is
+  empty: an entry is only for an error that Robin recovers from but still logs as an error, says why the
+  line is expected and which issue lowers its level, and goes when that issue is closed.
 - **No crash of Redis that no fault caused.** A crash report (`REDIS BUG REPORT`) in any run of a Redis
   container is a failure unless the client that crashed it ran `DEBUG` (the `crash` abrupt fault).
 
@@ -424,7 +425,8 @@ the spec pass, to calibrate the allowlist; `off` skips the checks.
 
 Every spec, failed or not, also prints the anomalies of its namespace, one `ANOMALY` line per kind:
 the `WARN` and `ERROR` lines of Robin grouped by message (and by error for the errors, with the node
-IDs, addresses and numbers replaced), the crash reports of Redis (`crash`, or `crash (injected)`) and
+IDs, addresses and numbers replaced, and an error of several lines, such as the output of `redis-cli`, kept
+on one line with its first and its last line, where `redis-cli` prints the reason), the crash reports of Redis (`crash`, or `crash (injected)`) and
 the failed or canceled ASM tasks that the nodes keep (`task`). The summary of a job puts them together
 (see [Reading the result](#reading-the-result)), so a run that passes shows what it hid.
 

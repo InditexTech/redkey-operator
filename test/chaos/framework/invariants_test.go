@@ -7,6 +7,7 @@ package framework
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,19 @@ func writeRecording(t *testing.T, files map[string][]string) string {
 	return dir
 }
 
+// withAllowlist replaces AllowedRobinErrors for the test, which is empty in the suite (#230).
+func withAllowlist(t *testing.T, entries ...AllowedRobinError) {
+	t.Helper()
+	saved := AllowedRobinErrors
+	AllowedRobinErrors = entries
+	t.Cleanup(func() { AllowedRobinErrors = saved })
+}
+
 func TestScanRecordingFindsTheErrorsOfRobinThatTheAllowlistDoesNotAccept(t *testing.T) {
+	withAllowlist(t, AllowedRobinError{
+		Pattern: regexp.MustCompile(`^Cluster reconciliation error: .*the object has been modified`),
+		Reason:  "a conflict that the next reconcile retries",
+	})
 	dir := writeRecording(t, map[string][]string{
 		"redis-cluster-robin-6f66_1a2b3c4d_robin_r0.log": {
 			`time=2026-12-19T14:45:31Z level=INFO msg="Rolling upgrade: scaling up"`,
@@ -125,5 +138,26 @@ func TestReadChaosLogGroupsTheAnomaliesOfTheSpecs(t *testing.T) {
 		"| robin | WARN | Failed to forget node from peer | 5 | 2 |\n"
 	if got := s.AnomalyTable(); got != want {
 		t.Fatalf("table:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestScanRecordingKeepsAnErrorOfSeveralLinesOnOneLineWithItsReason(t *testing.T) {
+	rebalance := `time=2026-12-19T17:11:56.753Z level=ERROR msg="Rebalance failed during scale down" error="rebalance ` +
+		`from redis-cluster-0 did not converge after 5 attempt(s): redis-cli --cluster rebalance on 10.244.0.156:6379 ` +
+		`exited with code 1: >>> Performing Cluster Check (using node 10.244.0.156:6379)\n[OK] All nodes agree about ` +
+		`slots configuration.\n>>> Rebalancing across 4 nodes. Total weight = 3.00\nMoving 1366 slots from ` +
+		`10.244.0.156:6379 to 10.244.0.152:6379\n*** clusterManagerAtomicMoveSlots: ERR overlapping import exists ` +
+		`for slot range: 12288-13653\n"`
+	scan, err := ScanRecording(writeRecording(t, map[string][]string{
+		"redis-cluster-robin-6f66_1a2b3c4d_robin_r0.log": {rebalance, rebalance},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ANOMALY robin ERROR x2: Rebalance failed during scale down: rebalance from <pod> did not converge after " +
+		"N attempt(s): redis-cli --cluster rebalance on <ip> exited with code N: >>> Performing Cluster Check " +
+		"(using node <ip>) … *** clusterManagerAtomicMoveSlots: ERR overlapping import exists for slot range: N-N"
+	if len(scan.Anomalies) != 1 || scan.Anomalies[0].String() != want {
+		t.Fatalf("anomalies = %v, want the two occurrences on one line:\n%s", scan.Anomalies, want)
 	}
 }

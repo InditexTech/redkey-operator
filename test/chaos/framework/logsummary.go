@@ -401,11 +401,12 @@ func anomalyRank(kind string) int {
 	return 3
 }
 
-// markdownCell keeps a message in its cell of a table: a pipe would end it.
+// markdownCell keeps a message in its cell of a table: a pipe would end it. A long one is cut in the middle, so that
+// it keeps its end, where the reason of an error is.
 func markdownCell(s string) string {
-	const maxCell = 300
-	if len(s) > maxCell {
-		s = s[:maxCell] + "..."
+	const head, tail = 150, 150
+	if r := []rune(s); len(r) > head+tail {
+		s = string(r[:head]) + " … " + string(r[len(r)-tail:])
 	}
 	return strings.ReplaceAll(s, "|", "\\|")
 }
