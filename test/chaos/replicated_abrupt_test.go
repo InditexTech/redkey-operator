@@ -58,6 +58,10 @@ func (fx *replicatedFixture) recoverFromAbrupt(kind framework.AbruptKind, primar
 	By(fmt.Sprintf("%s: %s", plan.desc, plan.victims[0]))
 	start := time.Now()
 	fx.awaitFaults(fx.inject(plan))
+	if kind == framework.AbruptHang {
+		Expect(framework.LivenessFailed(ctx, k8sClientset, fx.ns(), plan.victims[0], start)).To(BeTrue(),
+			"the hung Redis of %s came back without a failed liveness probe", plan.victims[0])
+	}
 	fx.waitRecovered(plan.desc)
 	fx.checkProbe(plan.desc, start, time.Now(), plan.limits, 1)
 
@@ -89,6 +93,9 @@ var _ = Describe("Chaos with replicas: abrupt faults on a Ready ephemeral cluste
 			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, true)), smokeIf(kind == framework.AbruptCrash),
 				func() { fx.recoverFromAbrupt(kind, true) })
 		}
+
+		// The pod of a hung Redis stays Running and Ready: only its liveness probe gets it out (redkey-robin#147).
+		It("recovers from a hang of a primary", Label("hang"), func() { fx.recoverFromAbrupt(framework.AbruptHang, true) })
 
 		// Every kind once, in a seeded random order, each recovered before the next, like the mixed
 		// faults of the graceful ones.
@@ -132,6 +139,7 @@ var _ = Describe("Chaos with replicas: abrupt faults on a Ready persistent clust
 		for _, kind := range abruptKinds {
 			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, true)), func() { fx.recoverFromAbrupt(kind, true) })
 		}
+		It("recovers from a hang of a primary", Label("hang"), func() { fx.recoverFromAbrupt(framework.AbruptHang, true) })
 		for _, kind := range []framework.AbruptKind{framework.AbruptCrash, framework.AbruptKill} {
 			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, false)), func() { fx.recoverFromAbrupt(kind, false) })
 		}

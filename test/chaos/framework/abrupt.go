@@ -41,7 +41,15 @@ const (
 	// AbruptPartition cuts the pod off from the other Redis pods for a while, so it keeps running and
 	// serving clients but the cluster cannot reach it, and heals it afterwards.
 	AbruptPartition AbruptKind = "partition"
+	// AbruptHang blocks the event loop of Redis (DEBUG SLEEP) for longer than its liveness probe allows: the node
+	// answers neither clients nor the cluster bus, while its pod stays Running and Ready (the readiness probe is a
+	// TCP check, which the kernel answers). The liveness probe restarts the container (redkey-robin#147).
+	AbruptHang AbruptKind = "hang"
 )
+
+// HangDuration is how long a hang blocks Redis when nothing restarts it: far longer than the liveness probe allows,
+// so that a node that comes back before it is because something restarted or replaced it.
+const HangDuration = 10 * time.Minute
 
 // ErrPartitionUnsupported means a partition could not be applied: the node does not allow the
 // capabilities the fault needs, or the image does not have iptables.
@@ -188,6 +196,61 @@ func abruptReply(command, pod, stdout, stderr string) error {
 func CrashRedis(ctx context.Context, namespace, pod string) error {
 	stdout, stderr, _ := e2e.ExecInPodContext(ctx, namespace, pod, RedisContainer, "redis-cli debug segfault")
 	return abruptReply("DEBUG SEGFAULT", pod, stdout, stderr)
+}
+
+// hangScript blocks the event loop of the Redis of the pod for HangDuration. It runs in the background of the
+// container, so the exec returns at once and the hang does not depend on the connection of the test.
+var hangScript = fmt.Sprintf("nohup redis-cli debug sleep %d >/dev/null 2>&1 &", int(HangDuration.Seconds()))
+
+// HangRedis blocks the event loop of the Redis of a pod (see AbruptHang) and waits until it no longer answers PING.
+func HangRedis(ctx context.Context, namespace, pod string) error {
+	if _, stderr, err := e2e.ExecInPodContext(ctx, namespace, pod, RedisContainer, hangScript); err != nil {
+		return fmt.Errorf("hanging the Redis of %s: %w (%s)", pod, err, strings.TrimSpace(stderr))
+	}
+	return wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 10*time.Second, true,
+		func(ctx context.Context) (bool, error) { return !RedisAnswers(ctx, namespace, pod), nil })
+}
+
+// HangRedisWhenReplica arms a hang in the Redis of a pod that is a primary now: a loop in the container checks its
+// role every 50 ms and blocks its event loop as soon as it is a replica, that is, right after a coordinated failover
+// hands its shard to one of its replicas, as in run 50189908213 (redkey-robin#146). Nothing outside the pod could do
+// it as fast: Robin recycles the old primary a second or two after the failover. The loop ends with the pod.
+func HangRedisWhenReplica(ctx context.Context, namespace, pod string) error {
+	script := fmt.Sprintf(`nohup sh -c 'while [ "$(redis-cli role | head -n 1)" = master ]; do sleep 0.05; done; `+
+		`redis-cli debug sleep %d' >/dev/null 2>&1 &`, int(HangDuration.Seconds()))
+	if _, stderr, err := e2e.ExecInPodContext(ctx, namespace, pod, RedisContainer, script); err != nil {
+		return fmt.Errorf("arming a hang in the Redis of %s: %w (%s)", pod, err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+// RedisAnswers reports whether the Redis of a pod answers PING within two seconds.
+func RedisAnswers(ctx context.Context, namespace, pod string) bool {
+	execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, _, err := e2e.ExecInPodContext(execCtx, namespace, pod, RedisContainer, "timeout 2 redis-cli ping")
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+// LivenessFailed reports whether the kubelet recorded a failed liveness probe of a pod since a time.
+func LivenessFailed(ctx context.Context, clientset kubernetes.Interface, namespace, pod string, since time.Time) bool {
+	events, err := clientset.CoreV1().Events(namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: "involvedObject.name=" + pod,
+	})
+	if err != nil {
+		return false
+	}
+	for _, e := range events.Items {
+		last := e.LastTimestamp.Time
+		if last.IsZero() {
+			last = e.EventTime.Time
+		}
+		if e.Reason == "Unhealthy" && strings.HasPrefix(e.Message, "Liveness probe failed") &&
+			!last.Before(since.Truncate(time.Second)) {
+			return true
+		}
+	}
+	return false
 }
 
 // KillPod force-deletes a pod (grace period 0), so its container is killed without any chance to shut
