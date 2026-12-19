@@ -57,6 +57,10 @@ All contributions must adhere to the following:
 2. **Technical Guidelines:**
    - Contributions must follow the technical guidelines specified in each repository. Please review the repository-specific documentation before starting work.
 
+### Tests and lint
+
+Major new functionality must include automated tests for the new behavior. For code changes, run `make lint` and `make test-all` before opening a pull request. See the [testing instructions](./AGENTS.md#testing-instructions) for prerequisites and commands.
+
 ### General Contribution Guidelines
 
 - Before starting work on a new feature or fix, check existing issues and pull requests to avoid duplications and unnecessary discussions.
