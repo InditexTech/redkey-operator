@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Define the desired Golang version
-ARG GOLANG_VERSION=1.27.2
+ARG GOLANG_VERSION=1.27.5
 
 # The base images are pinned by digest (OpenSSF Scorecard, Pinned-Dependencies). The golang image only bootstraps the
 # build: GOTOOLCHAIN makes go download the exact GOLANG_VERSION toolchain, verified against sum.golang.org, so the digest
