@@ -1,0 +1,23 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_28d920c887d510 71
+docs/operator-guide/upgrade.md
+  s_00d6d1a4b466b8::t_3f48cc5d778701 97-101,246,254-258
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_d6742ea1069940 457
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "0294466cbf48bd70540f1532064fc1295422348a",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
