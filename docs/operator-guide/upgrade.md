@@ -94,8 +94,11 @@ mechanism; the shard just gets a temporary replica during its step.
      already on the new template (for instance recreated by a node drain) are reset in place.
      Once they are back as empty primaries they become the reserve of the next shard.
 4. **ReleasingExtraNodes**: when no shard runs the previous template, the shard served by the
-   extra pods is handed over the same way to the last reserve, and the extra pods are reset and
-   forgotten.
+   extra pods is handed over the same way to the last reserve. The extra pods are not reset: they
+   stay surplus replicas until the scale-down deletes them, because a reset pod is an empty primary
+   that knows no other node and, while it is still an endpoint of the Service, a client that
+   refreshes its slot map from it fails a request with `CLUSTERDOWN Hash slot not served`
+   (InditexTech/redkey-robin#154).
 5. **RemovingExtraNode**: Check that no extra pod serves slots, restore the **RollingUpdate**
    strategy with partition=0 and scale the StatefulSet back to its original size. Wait for the
    extra pods to terminate, heal the membership, run `CLUSTER CHECK` and ensure every primary has
@@ -240,7 +243,7 @@ instance a replica of a regular pod if a previous upgrade was interrupted). Inte
 remounted extra pod would rejoin with that identity instead of as the empty primary the upgrade
 needs.
 
-Robin guarantees a clean slate for the extra nodes at two points:
+Robin guarantees a clean slate for the extra nodes when it brings them in:
 
 - **ScalingUp** (the guarantee): before meeting the extra pods, Robin inspects each one. A pod
   that is not a cluster member and is not pristine (it knows other nodes, is a replica, owns
@@ -248,9 +251,11 @@ Robin guarantees a clean slate for the extra nodes at two points:
   cluster-wide. If the extra primary needs a reset, the extra replicas are reset too. An extra
   primary that is already a member but is a replica (a cluster stuck by a Robin version without
   this safeguard) is reset as well, so such clusters recover automatically.
-- **ReleasingExtraNodes and RemovingExtraNode** (best effort): once the extra nodes no longer
-  serve the shard, and again right before the scale-down, Robin resets them so the retained PVCs
-  already hold a clean state for the next upgrade.
+
+The extra pods are not reset at the end of the upgrade (InditexTech/redkey-robin#154), so a
+retained PVC keeps the identity and the keys of its extra pod until the next upgrade, or a
+scale-up that re-creates the ordinal, resets it before meeting it. After the scale-down the
+remaining pods forget the entries of the extra pods.
 
 Pods that are cluster members are never reset, which keeps this step idempotent across reconcile
 retries. The same safeguard applies to a regular [scale-up](scaling.md) that re-creates ordinals

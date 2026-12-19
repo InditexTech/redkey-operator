@@ -454,7 +454,7 @@ These SubStatus have been defined:
 * **SyncingReplicas**: the reserve pods replicate the primary of the shard being upgraded and complete a full synchronization.
 * **FailingOver**: a coordinated `CLUSTER FAILOVER` promotes a reserve pod, which now serves the shard, and Robin waits until the rest of the reserve are synced replicas of it.
 * **RollingUpdate**: the shard's previous pods are recreated with the new spec (or reset in place if they already run it). They become the reserve of the next shard.
-* **ReleasingExtraNodes**: once every shard runs the new spec, the shard served by the extra pods is handed over the same way, and the extra pods are reset and forgotten.
+* **ReleasingExtraNodes**: once every shard runs the new spec, the shard served by the extra pods is handed over the same way. The extra pods are not reset: they stay surplus replicas until `RemovingExtraNode` deletes them (InditexTech/redkey-robin#154).
 * **RemovingExtraNode**: the StatefulSet is scaled back to its original size and a cluster health check is performed.
 
 Robin repeats **SyncingReplicas**, **FailingOver** and **RollingUpdate** for each shard; `upgradingPartition` counts down the shards still to upgrade. No slot is migrated. See [Upgrade](operator-guide/upgrade.md#rolling-n1-upgrade) for details.
