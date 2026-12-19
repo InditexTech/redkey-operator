@@ -507,11 +507,13 @@ docker-push: ## Push docker image with the manager.
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
 PLATFORMS ?= linux/amd64,linux/arm64
 .PHONY: docker-buildx
+# A failed build or push fails the target, and the builder is removed anyway: a leading `-` on the build made make
+# ignore its failure, and the release went on without the image.
 docker-buildx: test-all ## Build and push docker image for the manager for cross-platform support
 	- $(CONTAINER_TOOL) buildx create --name redkey-operator-builder
 	$(CONTAINER_TOOL) buildx use redkey-operator-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --annotation "index:org.opencontainers.image.description=Redkey Operator" --build-arg VERSION=$(VERSION) --tag ${IMG} --tag $(IMAGE_TAG_BASE):latest .
-	- $(CONTAINER_TOOL) buildx rm redkey-operator-builder
+	status=0; $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --annotation "index:org.opencontainers.image.description=Redkey Operator" --build-arg VERSION=$(VERSION) --tag ${IMG} --tag $(IMAGE_TAG_BASE):latest . || status=$$?; \
+	$(CONTAINER_TOOL) buildx rm redkey-operator-builder; exit $$status
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
