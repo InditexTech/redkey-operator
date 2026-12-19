@@ -57,3 +57,79 @@ var _ = Describe("Chaos without replicas: scale-up 3 to 4 primaries (ephemeral)"
 			fx.finish()
 		})
 	})
+
+// A scale-down of a persistent cluster without replicas whose drained primary is deleted in the middle of its drain,
+// as a node drain does (run 50189982234, redkey-robin#144 and #153). While its pod is being deleted Robin does not
+// count it, and it completed the scale-down because the pods that answered were as many as the target, with the
+// primary still owning slots: the StatefulSet was shrunk and those slots were never served again. The import that the
+// drain had started on a kept node stayed for hours. The pod is held Terminating for longer than Robin takes to decide,
+// so the spec does not depend on how fast it goes.
+var _ = Describe("Chaos without replicas: scale-down 4 to 3 primaries (persistent)",
+	Label("chaos", "scale-down", "persistent"), func() {
+		const (
+			targetPrimaries = 3
+			victim          = clusterName + "-3"
+			// holdFor is how long the drained primary stays Terminating: a few cycles of Robin.
+			holdFor = 90 * time.Second
+		)
+		var fx *replicatedFixture
+
+		BeforeEach(func() {
+			fx = newReplicatedFixture(fmt.Sprintf("chaos-nr-sd-%d", GinkgoParallelProcess()),
+				framework.NoReplicasClusterOptions(clusterName, "", 4, true))
+			fx.startLoad()
+		})
+
+		AfterEach(func() { fx.teardown() })
+
+		deletedDuringTheDrain := func(withRobin bool) {
+			start := time.Now()
+			fx.stallMigrations(true)
+			Expect(framework.ScaleCluster(ctx, k8sClient, fx.ns(), clusterName, targetPrimaries)).To(Succeed())
+			fx.primaries = targetPrimaries
+			fx.ranges = nil
+
+			By("waiting for the drain of " + victim)
+			Eventually(func() (int, error) {
+				tasks, err := framework.ActiveMigrationTasks(ctx, k8sClientset, fx.ns(), clusterName)
+				return len(tasks), err
+			}, 10*time.Minute, 500*time.Millisecond).Should(BeNumerically(">", 0), "no atomic slot migration started")
+
+			By(fmt.Sprintf("deleting %s and holding it Terminating for %s", victim, holdFor))
+			fx.markFault()
+			_, release, err := framework.HoldPodTerminating(ctx, k8sClientset, fx.ns(), victim)
+			DeferCleanup(release)
+			Expect(err).NotTo(HaveOccurred())
+			if withRobin {
+				Expect(framework.DeleteRobinPods(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
+			}
+			fx.stallMigrations(false)
+
+			By("verifying the scale-down does not complete while the drained primary owns slots")
+			Consistently(func() (int32, error) {
+				return framework.GetStatefulSetReplicas(ctx, k8sClient, fx.ns(), clusterName)
+			}, holdFor, 2*time.Second).Should(Equal(int32(4)),
+				"the StatefulSet was shrunk while the drained primary still owned slots")
+
+			By(fmt.Sprintf("letting %s come back on its volume", victim))
+			Expect(release()).To(Succeed())
+			what := "the drained primary deleted during the drain"
+			if withRobin {
+				what = "Robin and " + what
+			}
+			fx.waitRecovered(what)
+			Expect(framework.GetStatefulSetReplicas(ctx, k8sClient, fx.ns(), clusterName)).To(Equal(int32(3)))
+
+			By("verifying that no atomic slot migration is left")
+			Eventually(func() ([]framework.MigrationTask, error) {
+				return framework.ActiveMigrationTasks(ctx, k8sClientset, fx.ns(), clusterName)
+			}, 3*time.Minute, 2*time.Second).Should(BeEmpty(), "a migration task of the drain was left behind")
+
+			fx.checkProbe("scale-down with "+what, start, time.Now(), framework.LimitsNoReplicaOperation, 1)
+			fx.expectAckedWrites()
+			fx.finish()
+		}
+
+		It("waits for the drained primary deleted during the drain", func() { deletedDuringTheDrain(false) })
+		It("waits for the drained primary deleted with Robin during the drain", func() { deletedDuringTheDrain(true) })
+	})
