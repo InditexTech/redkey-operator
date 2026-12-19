@@ -1,0 +1,19 @@
+test/e2e/upgrade_test.go
+  s_607457f79a3fe1::t_97c29c1a39d30b 366,368-369,396-405,407-410,412-413,416-418,421-435,437-439
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e7123191317271c9632341212de3fd422a6def1c",
+  "prompts": {},
+  "sessions": {
+    "s_607457f79a3fe1": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d61affcc-7fc6-4308-8c9f-5df558fbd835",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+docs/chaos-testing.md
+  h_daebd220e3f9d7 207-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "d35d0b352770806e8849a7d2a63dfe07df5539e3",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

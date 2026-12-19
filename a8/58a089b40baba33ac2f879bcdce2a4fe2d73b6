@@ -1,0 +1,14 @@
+.github/workflows/e2e-on-demand.yml
+  h_daebd220e3f9d7 1-231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "a858a089b40baba33ac2f879bcdce2a4fe2d73b6",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

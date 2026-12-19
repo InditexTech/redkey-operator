@@ -1,0 +1,40 @@
+CHANGELOG.md
+  h_daebd220e3f9d7 30
+Makefile
+  h_daebd220e3f9d7 221,384-385,393-394,405-406
+docs/chaos-testing.md
+  h_daebd220e3f9d7 157-158,162-164,183-224,344-345
+test/chaos/drain_test.go
+  h_daebd220e3f9d7 150,198
+test/chaos/framework/client_limits.go
+  h_daebd220e3f9d7 1-141
+test/chaos/framework/client_limits_test.go
+  h_daebd220e3f9d7 1-78
+test/chaos/framework/env.go
+  h_daebd220e3f9d7 10,46-51,157-178
+test/chaos/replicated_helpers_test.go
+  h_daebd220e3f9d7 57-58,83,169-174,183,185-204,207-209,216,330,336,370,372,374-375,377-378,380-381,383-384
+test/chaos/replicated_ready_test.go
+  h_daebd220e3f9d7 45,52,89,112,139,150,199-200
+test/chaos/replicated_scale_test.go
+  h_daebd220e3f9d7 64,91,120-121,197,216,264-265,302
+test/chaos/replicated_soak_test.go
+  h_daebd220e3f9d7 107,134,193
+test/chaos/replicated_upgrade_test.go
+  h_daebd220e3f9d7 141,172
+test/e2e/framework/writer.go
+  h_daebd220e3f9d7 84-91,93-97,99,105-107,110-112,115-116
+test/e2e/framework/writer_test.go
+  h_daebd220e3f9d7 1-40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "1b33f884c1d599a52a4feb62d520deee44421f60",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

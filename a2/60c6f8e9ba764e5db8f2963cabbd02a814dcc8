@@ -1,0 +1,27 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_1864d1e91fe456 31
+Makefile
+  s_00d6d1a4b466b8::t_b03132d5cecb5d 386
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_433651e20a56cf 232,238,420
+test/chaos/framework/client_limits_test.go
+  s_00d6d1a4b466b8::t_ac019628dd129d 86,89-90
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_6367ec9daab73d 18,337,343-344,508-510,629-630,637-638,640-643
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "a260c6f8e9ba764e5db8f2963cabbd02a814dcc8",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "claude-sonnet-5.5"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

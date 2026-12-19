@@ -1,0 +1,14 @@
+.github/workflows/chaos-tests.yml
+  h_daebd220e3f9d7 18-20,106,185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "f17a5cff292b5da09c7ab1d3b9b37e57b5ad8541",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

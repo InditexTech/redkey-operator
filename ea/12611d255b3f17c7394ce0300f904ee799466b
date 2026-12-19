@@ -1,0 +1,65 @@
+Makefile
+  s_00d6d1a4b466b8::t_3ff8c70ea1e416 246-249,266,378,385,395,430-436,441-444
+api/v1beta1/redkeyconfig_types.go
+  s_00d6d1a4b466b8::t_0234e6d1a0ddba 95
+docs/architecture.md
+  s_00d6d1a4b466b8::t_b5c4e6f2e87263 133,167
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_fa3adf64101156 91-94,133-227,254-268,271-273,276-278,288,295-296
+docs/cluster-health-checks.md
+  s_00d6d1a4b466b8::t_bb1865d22f1738 20,24,29,60-67,72
+docs/observability.md
+  s_00d6d1a4b466b8::t_fc3b6473d03d6d 360
+docs/operator-guide/cluster-metrics.md
+  s_00d6d1a4b466b8::t_7e5b0aae845c84 325
+docs/operator-guide/scaling.md
+  s_00d6d1a4b466b8::t_61bcaa15694ce5 350
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_67405ae773f4e4 121
+internal/controller/metrics_test.go
+  s_00d6d1a4b466b8::t_c4e9c1cd988b4c 128-129
+internal/controller/redkey_config.go
+  s_00d6d1a4b466b8::t_222904d8188aa7 291
+test/chaos/drain_test.go
+  s_00d6d1a4b466b8::t_3dd1085beb6e1a 1-201
+test/chaos/framework/cluster.go
+  s_00d6d1a4b466b8::t_299d854cc9ccca 31-52,60-70,84-110,112,120,132,135-148,202-215
+test/chaos/framework/drain.go
+  s_00d6d1a4b466b8::t_90fc3b65cb647f 1-93
+test/chaos/framework/env.go
+  s_00d6d1a4b466b8::t_09931b23ae8fcd 29-31,59-61,140-149
+test/chaos/framework/replicated.go
+  s_00d6d1a4b466b8::t_7dfbb96a5cd348 1-263
+test/chaos/helpers_test.go
+  s_00d6d1a4b466b8::t_651289fa81f690 57-63,72-74,113-119
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_4506f79e9a1521 1-404
+test/chaos/replicated_ready_test.go
+  s_00d6d1a4b466b8::t_191dc436d40df0 1-216
+test/chaos/replicated_scale_test.go
+  s_00d6d1a4b466b8::t_eb9c0fd7f3aa95 1-303
+test/config/kind-config-drain.yaml
+  s_00d6d1a4b466b8::t_8b2d64870e4de3 1-29
+test/e2e/framework/writer.go
+  s_00d6d1a4b466b8::t_24e4a690ccfd30 32-33,52-53,69-74,77-102,185-208,221-232
+test/e2e/scale_to_zero_test.go
+  s_00d6d1a4b466b8::t_78568db8b9b029 109
+test/integration/scale_to_zero_test.go
+  s_00d6d1a4b466b8::t_315b9596242eb1 31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "ea12611d255b3f17c7394ce0300f904ee799466b",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

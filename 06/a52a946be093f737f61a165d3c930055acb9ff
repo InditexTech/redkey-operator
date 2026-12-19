@@ -1,0 +1,53 @@
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_afde6811f770d1 496-497,518-525
+  s_00d6d1a4b466b8::t_2d397d43188247 484-495,498-517,526-528
+  s_00d6d1a4b466b8::t_127a476881304f 553-558
+  s_00d6d1a4b466b8::t_a407eba34f9b55 729-772
+test/chaos/framework/client_limits.go
+  s_00d6d1a4b466b8::t_18f3f22117f8ac 93-95,101-102,111
+  s_00d6d1a4b466b8::t_4e9aaaeb42f4bf 96-100,103,105-110,112-117
+  s_00d6d1a4b466b8::t_8719c934488b84 104
+test/chaos/framework/cluster.go
+  s_00d6d1a4b466b8::t_cc175b93f23ad4 49-60
+  s_00d6d1a4b466b8::t_b5463e6eaf50a0 122-132
+test/chaos/replicated_soak_test.go
+  s_00d6d1a4b466b8::t_5084c1c0f215c4 246
+  s_00d6d1a4b466b8::t_21a5829a0cb021 250-251,268,271
+  s_00d6d1a4b466b8::t_dbf8a9a9af0972 19-21,25,28-33,44-59,69,74-81,84,88-92,103-105,111,114-115,117,123,125,127,140-143,150,152,154,161-177,181
+.github/workflows/chaos-on-demand.yml
+  s_00d6d1a4b466b8::t_b1dcfac131386c 15-18
+  s_00d6d1a4b466b8::t_c2f175f6add95f 197-198
+  s_00d6d1a4b466b8::t_ab9fb6dec6fff9 34
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_44f7f28c595e0c 38
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_00d204ca8978d1 344
+  s_00d6d1a4b466b8::t_da7485e9cbf0b9 310-343,345-349,366-370
+  s_00d6d1a4b466b8::t_222050c695eccc 570
+  s_00d6d1a4b466b8::t_c8d21f8736169e 552-554
+  s_00d6d1a4b466b8::t_5d851e6547c7ac 582-583
+  s_00d6d1a4b466b8::t_fd87a4f8a18a31 598-599
+  s_00d6d1a4b466b8::t_48af2616171ffd 433-435
+  s_00d6d1a4b466b8::t_6d36dbe06a8e65 497
+  s_00d6d1a4b466b8::t_2305d728e75b97 477,481,484-485
+  s_00d6d1a4b466b8::t_bc87b748afd2c2 551,555
+  s_00d6d1a4b466b8::t_791a85932a5d90 512-513
+  s_00d6d1a4b466b8::t_7c61436acd638e 350-365
+  s_00d6d1a4b466b8::t_c051934dab5e1d 486
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "06a52a946be093f737f61a165d3c930055acb9ff",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

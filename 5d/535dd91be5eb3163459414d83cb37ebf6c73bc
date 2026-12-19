@@ -1,0 +1,37 @@
+.devcontainer/devcontainer.json
+  s_00d6d1a4b466b8::t_3a1dd48342b277 7
+.tool-versions
+  s_00d6d1a4b466b8::t_329f4efa60b11b 3
+AGENTS.md
+  s_00d6d1a4b466b8::t_589b1d37b0f268 28
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_6fb8d8d1245204 60
+Dockerfile
+  s_00d6d1a4b466b8::t_34dbab0e132857 8
+Makefile
+  s_00d6d1a4b466b8::t_1c28a9bad1d4dc 30
+README.md
+  s_00d6d1a4b466b8::t_875daaaa2758df 89,154
+go.mod
+  s_00d6d1a4b466b8::t_fb934a10c7242d 7,16,21,90-91,93-96,98
+go.sum
+  s_00d6d1a4b466b8::t_86851d9984ee5d 208-211,214-221,224-225
+test/chaos/k6.Dockerfile
+  s_00d6d1a4b466b8::t_838f53427a0c33 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "5d535dd91be5eb3163459414d83cb37ebf6c73bc",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

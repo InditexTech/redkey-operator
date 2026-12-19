@@ -1,0 +1,16 @@
+docs/chaos-testing.md
+  h_daebd220e3f9d7 268-276
+docs/redkey-cluster-status.md
+  h_daebd220e3f9d7 436-437
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "1ea4b83a405b39ee0f51836392c7d0c926d6a946",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

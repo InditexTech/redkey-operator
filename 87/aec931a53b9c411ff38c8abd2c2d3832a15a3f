@@ -1,0 +1,24 @@
+test/chaos/framework/recovery_limits.go
+  s_00d6d1a4b466b8::t_61c0dcf9d4cb2e 79-83
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_d8ab8e11c0a246 58
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_d93a0337ccb6fd 408
+  s_00d6d1a4b466b8::t_2b3eabc80f1a07 419-422
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "87aec931a53b9c411ff38c8abd2c2d3832a15a3f",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

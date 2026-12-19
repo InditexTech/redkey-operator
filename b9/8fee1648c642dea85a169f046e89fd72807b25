@@ -1,0 +1,23 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_7c1ff52edd57d0 16,23
+docs/operator-guide/upgrade.md
+  s_00d6d1a4b466b8::t_90253af541bbd1 73-76,79,84,93-95,103-143,145-146,171-174
+test/e2e/upgrade_swapped_roles_test.go
+  s_00d6d1a4b466b8::t_aeaa54881c52a9 1-372
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "b98fee1648c642dea85a169f046e89fd72807b25",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

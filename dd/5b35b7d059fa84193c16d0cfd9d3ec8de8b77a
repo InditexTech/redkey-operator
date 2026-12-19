@@ -1,0 +1,18 @@
+docs/developer-guide/development-guide.md
+  h_daebd220e3f9d7 375,380-384
+test/e2e/auth_and_upgrade_test.go
+  h_daebd220e3f9d7 244,310,368,449
+test/e2e/upgrade_test.go
+  h_daebd220e3f9d7 27-28,33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "dd5b35b7d059fa84193c16d0cfd9d3ec8de8b77a",
+  "prompts": {},
+  "humans": {
+    "h_daebd220e3f9d7": {
+      "author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}

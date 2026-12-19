@@ -1,0 +1,36 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_55dc9262c86223 66
+.github/workflows/chaos-on-demand.yml
+  s_00d6d1a4b466b8::t_001257784389c9 15-22
+  s_00d6d1a4b466b8::t_9d25c2c3e5ae2b 54
+  s_00d6d1a4b466b8::t_20774d4b694e42 41
+  s_00d6d1a4b466b8::t_ddea70a8f3a2c7 159
+  s_00d6d1a4b466b8::t_cdcd6ba1f465f4 154-158,160-166
+  s_00d6d1a4b466b8::t_dab0861a58ced9 249-252
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_0a5ebc07c460f2 842
+  s_00d6d1a4b466b8::t_a0cdb48dd9e78c 822
+  s_00d6d1a4b466b8::t_e3085b004a269b 903-912
+  s_00d6d1a4b466b8::t_f4c5e2418c24f2 595
+  s_00d6d1a4b466b8::t_b69a441e0ac6f6 844
+  s_00d6d1a4b466b8::t_4e2a8e1fba237c 522
+  s_00d6d1a4b466b8::t_9794b731c8dbc2 858
+  s_00d6d1a4b466b8::t_d66515c150f37c 859-861
+  s_00d6d1a4b466b8::t_cd922323f8b59a 881
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "3290e6f01099b93130eed939169d1744a5be9215",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
