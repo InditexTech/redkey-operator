@@ -793,7 +793,8 @@ The chaos suite needs a Kubernetes cluster plus the operator, Robin and k6 image
 uses an isolated Kind cluster named `redkey-operator-test-chaos`.
 
 ```shell
-# 1. Build the k6 load-generator image (xk6 + xk6-redis). Only needed once / when it changes.
+# 1. Build the k6 load-generator image (xk6 + xk6-redis, versions pinned in test/chaos/k6.Dockerfile).
+#    Only needed once / when it changes.
 make k6-build
 
 # 2. Run the chaos suite. This creates the Kind cluster (if needed), loads the operator, Robin and
