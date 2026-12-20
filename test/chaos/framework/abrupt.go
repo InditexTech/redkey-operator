@@ -224,6 +224,36 @@ func HangRedisWhenReplica(ctx context.Context, namespace, pod string) error {
 	return nil
 }
 
+// AOFRewriteKeyDelay is the rdb-key-save-delay, in microseconds per key, that CrashRedisWhenPromoted sets: it slows the
+// AOF rewrite that follows a full sync to a couple of seconds with the dataset of the specs.
+const AOFRewriteKeyDelay = 100
+
+// CrashRedisWhenPromoted arms a crash in the Redis of a pod that is about to take a shard over: a loop in the
+// container waits until the pod is a replica and then until it is a primary, which is right after a coordinated
+// failover promotes it, and kills Redis with a SIGSEGV at once, as in run 50564347445 (redkey-robin#187). A persistent
+// pod restarts in place, faster than the cluster flags it as failed, with its slots and what its AOF holds. After a
+// full sync the AOF only holds the shard once the rewrite that Redis starts then ends, so a failover before that
+// brings the pod back with the data from before the sync: the rewrite is slowed with a key save delay (see
+// AOFRewriteKeyDelay), because the dataset of the specs is too small to keep it in progress for long. Nothing outside
+// the pod could crash it that fast. The loop gives up after two minutes if the pod never takes a shard over, and ends
+// with the pod.
+func CrashRedisWhenPromoted(ctx context.Context, namespace, pod string, keyDelay int) error {
+	script := crashWhenPromotedScript(keyDelay)
+	if _, stderr, err := e2e.ExecInPodContext(ctx, namespace, pod, RedisContainer, script); err != nil {
+		return fmt.Errorf("arming a crash in the Redis of %s: %w (%s)", pod, err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+// crashWhenPromotedScript is the script that CrashRedisWhenPromoted runs in the container.
+func crashWhenPromotedScript(keyDelay int) string {
+	// waitFor loops until the role is the given one, for at most two minutes.
+	waitFor := `n=0; while [ "$(redis-cli role | head -n 1)" != %s ]; do n=$((n+1)); [ $n -gt 2400 ] && exit 0; ` +
+		`sleep 0.05; done; `
+	return fmt.Sprintf(`nohup sh -c 'redis-cli config set rdb-key-save-delay %d >/dev/null; `+waitFor+waitFor+
+		`redis-cli debug segfault' >/dev/null 2>&1 &`, keyDelay, "slave", "master")
+}
+
 // RedisAnswers reports whether the Redis of a pod answers PING within two seconds.
 func RedisAnswers(ctx context.Context, namespace, pod string) bool {
 	execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

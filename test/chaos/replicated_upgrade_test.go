@@ -7,6 +7,7 @@ package chaos
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,6 +102,62 @@ func expectUpgradeNeverWentBack(steps []e2e.UpgradeStep, sequence int) {
 		}
 	}
 	Expect(shardStarted).To(BeTrue(), "no shard step was recorded")
+}
+
+// upgradeWithNewPrimaryCrashes upgrades a persistent cluster and crashes the Redis of the pod that takes each shard
+// over right after its coordinated failover (redkey-robin#187, run 50564347445): it restarts in place with its slots
+// before the cluster flags it as failed, so what it holds is what its AOF had. The upgrade promoted a pod as soon as
+// its full sync ended, while Redis was still rewriting its AOF, and the pod came back with the data from before the
+// sync. Each of the failovers of the upgrade is hit, the final handover from the extra pods included, and the upgrade
+// must finish with every control key. The fixture is stored in fxp as soon as it exists, for the AfterEach of the
+// container.
+func upgradeWithNewPrimaryCrashes(fxp **replicatedFixture, prefix string, replicas int32) {
+	opts := framework.ReplicatedClusterOptions(clusterName, "", 3, replicas, true)
+	limits := framework.LimitsRestartedPrimary
+	if replicas == 0 {
+		opts = framework.NoReplicasClusterOptions(clusterName, "", 3, true)
+		limits = framework.LimitsNoReplicaRestartedPrimary
+	}
+	*fxp = newReplicatedFixture(fmt.Sprintf("%s-%d", prefix, GinkgoParallelProcess()), opts)
+	fx := *fxp
+	fx.startLoad()
+	start := time.Now()
+	sequence, recorder := fx.startUpgrade()
+
+	// A failover per shard and the final handover of the shard that the extra pods serve.
+	const failovers = 4
+	var crashed []string
+	armed := map[string]bool{}
+	By("crashing the new primary of every handover right after its failover")
+	Eventually(func() bool {
+		rec, err := e2e.GetUpgradeRecord(ctx, k8sClient, fx.ns(), clusterName)
+		if err != nil || rec == nil || rec.Phase != "Transfer" {
+			return len(crashed) == failovers
+		}
+		step := fmt.Sprintf("final=%v step=%d", rec.Final, rec.Step)
+		if armed[step] {
+			return len(crashed) == failovers
+		}
+		armed[step] = true
+		// The failover of a step goes to its lowest destination ordinal.
+		pod := fmt.Sprintf("%s-%d", clusterName, slices.Min(rec.Destination))
+		restarts, err := framework.RedisRestarts(ctx, k8sClientset, fx.ns(), pod)
+		Expect(err).NotTo(HaveOccurred())
+		fx.markFault()
+		Expect(framework.CrashRedisWhenPromoted(ctx, fx.ns(), pod, framework.AOFRewriteKeyDelay)).To(Succeed())
+		_, err = framework.WaitRedisRestarted(ctx, k8sClientset, fx.ns(), pod, restarts, podReplaceBudget)
+		Expect(err).NotTo(HaveOccurred(), "%s did not crash after the failover of the step %s", pod, step)
+		crashed = append(crashed, pod)
+		GinkgoWriter.Printf("CRASH %s: the new primary of the step %s crashed right after its failover\n", pod, step)
+		return len(crashed) == failovers
+	}, 15*time.Minute, 300*time.Millisecond).Should(BeTrue(),
+		"the upgrade did not hand over %d shards, the new primaries that crashed are %v", failovers, crashed)
+
+	fx.waitRecovered("the upgrade with the new primary of each handover crashed right after its failover")
+	expectUpgradeNeverWentBack(recorder.Stop(), sequence)
+	fx.expectUpgradeDone()
+	fx.checkProbe("upgrade with the new primary of each handover crashed", start, time.Now(), limits, failovers)
+	fx.finish()
 }
 
 // expectUpgradeDone requires that the upgrade left no record behind.
@@ -259,6 +316,10 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 				fx.finish()
 			})
 
+		// The new primary of every handover crashes in place right after its failover (redkey-robin#187).
+		It("finishes with every key when the new primary of each handover crashes right after its failover (persistent)",
+			Label("abrupt", "persistent"), func() { upgradeWithNewPrimaryCrashes(&fx, "chaos-rep-upc", 1) })
+
 		It("finishes when Robin restarts during the final handover of the extra pods (persistent)", func() {
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-upp-%d", GinkgoParallelProcess()),
 				framework.ReplicatedClusterOptions(clusterName, "", 3, 1, true))
@@ -289,4 +350,16 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 			fx.checkProbe("upgrade with Robin restarted", start, time.Now(), framework.LimitsReplicaFault, 1)
 			fx.finish()
 		})
+	})
+
+// A cluster without replicas has no `replicated` label, which means "with replicas": the workflow runs it in the
+// `noreplicas` group.
+var _ = Describe("Chaos without replicas: Rolling N+1 upgrade (3 primaries, no replica)",
+	Label("chaos", "upgrade", "abrupt", "persistent"), func() {
+		var fx *replicatedFixture
+
+		AfterEach(func() { fx.teardown() })
+
+		It("finishes with every key when the new primary of each handover crashes right after its failover (persistent)",
+			func() { upgradeWithNewPrimaryCrashes(&fx, "chaos-np-upc", 0) })
 	})
