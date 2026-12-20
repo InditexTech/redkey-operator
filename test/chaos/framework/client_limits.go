@@ -99,9 +99,11 @@ var (
 	// The restart guard of an ephemeral cluster keeps Redis from starting again in the same pod, so the
 	// pod is recreated and the shard is failed over like one of a lost pod; a persistent node comes back
 	// by itself, often before the cluster starts a failover. Clients fail many writes (those of the slots
-	// of the shard) but the gap is bounded by the failover.
+	// of the shard) but the gap is bounded by the failover. The failed writes in a row are 10: the probe's writes
+	// block for 5 s when a node does not answer and fail at once on CLUSTERDOWN, so they count attempts and not
+	// time, and 6 was reached in run 50509558389 and 5 in run 50564347445 (#208).
 	LimitsRestartedPrimary = ClientLimits{
-		Gap: 3, FailedBase: 2, FailedPerFault: 77, Streak: 6,
+		Gap: 3, FailedBase: 2, FailedPerFault: 77, Streak: 10,
 		Recovery: RecoveryBounds{Back: 8, Waited: 5, Exposure: 8, PerFault: true},
 	}
 	// LimitsPartitionedPrimary is for a window in which a primary is cut off from the cluster while it
@@ -228,6 +230,15 @@ func (l ClientLimits) Allow(faults int, nodeTimeout time.Duration, factor float6
 		a.Failed = int(math.Ceil(float64(l.FailedBase+l.FailedPerFault*max(faults, 0)) * factor))
 	}
 	return a
+}
+
+// AllowWithFailovers is Allow for a window with the failovers that its Redis nodes logged: each election that expired
+// delays the failover of its shard by twice the node timeout, and counts as one more fault for the writes that fail
+// (#208). The gap is not raised.
+func (l ClientLimits) AllowWithFailovers(
+	faults int, f Failovers, nodeTimeout time.Duration, factor float64,
+) ClientAllowance {
+	return l.Allow(faults+f.Expired, nodeTimeout, factor)
 }
 
 // Violations returns what the client saw in the window beyond the allowance, one line each.

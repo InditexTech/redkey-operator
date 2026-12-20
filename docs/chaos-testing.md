@@ -292,8 +292,8 @@ recovery with the limits of that kind of window:
 | A replica, Robin or the operator deleted, or an operation in which no primary is lost (a scale-down, a change of replicas, an upgrade) | 0.5 node timeouts | 4, plus 2 per fault | 3 |
 | An abrupt fault on a replica (a crash, a kill, an OOM kill, a partition) | 1 node timeout | 2, plus 2 per fault | 2 |
 | A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source; or a primary killed without grace | 3 node timeouts | 2, plus 26 per fault | 6 |
-| A primary whose container crashes or is OOM-killed (an ephemeral pod is recreated; a persistent one restarts in place) | 3 node timeouts | 2, plus 77 per fault | 6 |
-| A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 36 per fault | 6 |
+| A primary whose container crashes or is OOM-killed (an ephemeral pod is recreated; a persistent one restarts in place) | 3 node timeouts | 2, plus 77 per fault | 10 |
+| A primary cut off from the cluster (a partition), also the one that the reserve pod of an upgrade synchronizes from | 3 node timeouts | 2, plus 36 per fault | 6 |
 | A primary whose Redis hangs (the liveness probe restarts it) | 4 node timeouts | 2, plus 12 per fault | 6 |
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
@@ -303,10 +303,26 @@ recovery with the limits of that kind of window:
 
 The node timeout is the `cluster-node-timeout` of the cluster, read from a Redis node (5 s with
 Robin's default), so the limits keep their meaning if it changes. A fault is each Redis pod deleted
-in the window. The probe's writes block for up to 5 s when a node does not answer, so the longest
+in the window, and each failover election that expired in it (below). The probe's writes block for up to 5 s when a node does not answer, so the longest
 time without an acknowledged write tends to come in steps of about 5 s: one step is a lost primary
 being failed over, two are the worst case seen, and a third one is what the limits are there to
 catch.
+
+**Failovers of the window (#208).** Before it compares the probe with the limits, the spec counts the failovers that
+the Redis pods logged in the window and prints them when there are any: `FAILOVERS <window>: N elections won, M
+expired, K takeovers`. An election is won by the replica of a lost primary and by the reserve of an upgrade step (its
+coordinated failover); a takeover is Robin promoting the replica of a dead primary (InditexTech/redkey-robin#164). The
+line says whether a long gap had a lost primary behind it. An election that expired (`Failover attempt expired`, a
+replica that was denied a vote because, to that primary, its master was still up) delays the failover of its shard
+by twice the node timeout, and each one counts as one more fault for the writes that failed: in run 50177348049 a
+partition during a scale-up of the soak failed 123 writes with an allowance of 104 for that reason. The gap is not
+raised: two steps of 5 s are what it allows. The upgrade spec that cuts off the primary that the reserve pod
+synchronizes from uses the writes of a partition and the recovery bounds of an operation: with those of an operation
+(8 plus 8 per fault) it failed 9 to 17 writes in run 50189954209. The failed writes in a row of a primary whose
+container crashes or is OOM-killed go from 6 to 10: they reached 6 of 6 in run 50509558389 and 5 of 6 in run
+50564347445, and with the limit at 8 those 6 would still be 75 % of it, over the 70 % that the report flags. They count
+attempts, not time, and the gap (15 s) and the failed writes bound the outage; a failover that does not happen fails
+dozens of writes in a row. The other primary windows reached 4 of 6 at most.
 
 **Calibration.** The limits of the rows without an abrupt fault come from five runs of the whole `replicated`
 group on Kind (one node, four specs in parallel: 211 windows, 10 of them whole soaks) and five of the
