@@ -360,7 +360,6 @@ var _ = Describe("Chaos with replicas: a forced configuration recovers an upgrad
 			}
 
 			fx.markFault()
-			fx.podsKeepRevision = true
 			forced := fx.forceChange("the original image", stuck.sequence, func(c *redkeyv1beta1.Redkey) {
 				c.Spec.Image = framework.GetRedisImage()
 			})
