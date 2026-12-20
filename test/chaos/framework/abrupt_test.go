@@ -6,6 +6,7 @@ package framework
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -225,5 +226,24 @@ func TestFailureLogged(t *testing.T) {
 	}
 	if FailureLogged("1:M * Clear FAIL state for node "+id+" ():replica is reachable again.", id) {
 		t.Error("the end of a failure is not a failure")
+	}
+}
+
+// The script runs in the container, where a quoting mistake would only show as a spec that never crashes anything:
+// it has to be valid for a shell, wait for the pod to be a replica and then a primary, and only then crash Redis.
+func TestCrashWhenPromotedScript(t *testing.T) {
+	script := crashWhenPromotedScript(100)
+
+	if out, err := exec.Command("sh", "-n", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("the script is not valid for a shell: %v\n%s\n%s", err, out, script)
+	}
+	asReplica := strings.Index(script, "!= slave")
+	asPrimary := strings.Index(script, "!= master")
+	crash := strings.Index(script, "debug segfault")
+	if asReplica < 0 || asPrimary < asReplica || crash < asPrimary {
+		t.Errorf("the script must wait for a replica, then for a primary, then crash Redis:\n%s", script)
+	}
+	if !strings.Contains(script, "rdb-key-save-delay 100") {
+		t.Errorf("the script does not slow the AOF rewrite:\n%s", script)
 	}
 }
