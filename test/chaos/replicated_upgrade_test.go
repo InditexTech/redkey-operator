@@ -177,6 +177,10 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 			fx.expectUpgradeDone()
 			limits := framework.LimitsReplicaFault.WithRecovery(framework.LimitsReserveFault.Recovery)
 			switch {
+			case primary && abrupt == framework.AbruptPartition:
+				// A partition fails the writes of a partition, which LimitsOperation does not allow for (9 to 17
+				// in run 50189954209, with an allowance of 16), and the recovery is the one of the upgrade (#208).
+				limits = framework.LimitsPartitionedPrimary.WithRecovery(framework.LimitsOperation.Recovery)
 			case primary:
 				limits = framework.LimitsOperation
 			case abrupt != "":

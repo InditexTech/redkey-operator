@@ -447,13 +447,19 @@ func (fx *replicatedFixture) checkClient(what string, from, to time.Time, limits
 	if mode == framework.LimitsOff || fx.logOnly {
 		return
 	}
-	allowance := limits.Allow(faults, fx.nodeTimeout, framework.GetClientLimitsFactor())
+	// The failovers of the window say whether a long gap had a reason, and an election that expired is allowed the
+	// failed writes of one more fault (#208).
+	failovers := framework.FailoversSince(ctx, k8sClientset, fx.ns(), clusterName, from)
+	if failovers.Any() {
+		GinkgoWriter.Printf("FAILOVERS %s: %s\n", what, failovers)
+	}
+	allowance := limits.AllowWithFailovers(faults, failovers, fx.nodeTimeout, framework.GetClientLimitsFactor())
 	GinkgoWriter.Printf("LIMITS %s: %s\n", what, allowance.Usage(w))
 	violations := allowance.Violations(w)
 	if len(violations) == 0 {
 		return
 	}
-	msg := fmt.Sprintf("the client probe saw too much during %s (%d faults): %s", what, faults,
+	msg := fmt.Sprintf("the client probe saw too much during %s (%d faults, %s): %s", what, faults, failovers,
 		strings.Join(violations, "; "))
 	// A passing job leaves no logs, and the pods that were lost took theirs with them: what is left is printed
 	// now, while the survivors still hold it. Not for a whole soak, whose logs are those of an hour.
