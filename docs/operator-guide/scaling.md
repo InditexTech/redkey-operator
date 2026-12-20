@@ -153,7 +153,10 @@ surviving replica (lowest ordinals first), and drains the others.
    pod on the surviving ordinal came back empty. In a cluster with replicas, a surviving primary
    that owns no slots then becomes a replica of that shard (substatus `AttachingReplicas`) and,
    once it has finished its full synchronisation, takes the shard over with the same coordinated
-   failover: a change of replicas moves no slot. In a cluster without replicas the shard is drained
+   failover: a change of replicas moves no slot. When no surviving pod is empty, a surviving replica
+   that its own shard does not need (the shard keeps more pods than the replicas per primary ask for)
+   takes the shard over the same way, the highest ordinals first; Robin fails the scale-down, and
+   retries, only when there is neither. In a cluster without replicas the shard is drained
    onto that primary in the next step instead, because a replica there could take the shard over by
    itself while its primary is cut off and lose the writes acknowledged meanwhile.
 2. **Drain the outgoing primaries** ⚠️ *(`TRYAGAIN` window)*. Robin runs a weighted
