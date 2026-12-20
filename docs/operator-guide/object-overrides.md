@@ -155,6 +155,10 @@ Removing an override (or one of its fields) reverts the corresponding object bac
 to the generated default on the next reconciliation, because Robin always rebuilds
 the object from scratch before applying the (possibly empty) patch.
 
+A change of `spec.override.service` is applied to the `Service` in place: no pod is
+recycled. A change of `spec.override.statefulSet` is part of the pod template, so it
+recycles the pods through an [upgrade](upgrade.md).
+
 ## Guard rails
 
 To keep the cluster functional, a set of fields is **always restored** to the

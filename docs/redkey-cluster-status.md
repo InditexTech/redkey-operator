@@ -222,13 +222,14 @@ The detection is implemented in `internal/reconciler/config_changes.go` and the 
 
 ### Change categories
 
-Robin compares the previous (Applied) spec with the target (new) spec field by field and classifies differences into five categories:
+Robin compares the previous (Applied) spec with the target (new) spec field by field and classifies differences into these categories:
 
 | Category | Fields compared | Requires cluster operation? |
 |----------|----------------|----------------------------|
 | **Robin config** | `RobinConfig.*` (reconciler intervals, metrics, cluster connection, profiling) | No — hot-reloaded at runtime |
 | **Topology** | `Primaries`, `ReplicasPerPrimary` | Yes — scaling |
-| **Kubernetes** | `Image`, `Labels`, `Resources`, `Override`, `PodDisruptionBudget`, `Storage` | Yes — upgrade |
+| **Kubernetes** | `Image`, `Labels`, `Resources`, `Override.StatefulSet`, `Storage` | Yes — upgrade |
+| **In place** | `Override.Service`, `PodDisruptionBudget` | No — applied to the Service and the PodDisruptionBudget, no pod is recycled |
 | **Redis config** | `RedisConfig`, `Version` | Yes — upgrade |
 | **Auth** | `Auth` | No — hot-reloaded via CONFIG SET |
 | **PurgeKeysOnRebalance** | `PurgeKeysOnRebalance` | Only if combined with topology changes |
@@ -239,7 +240,7 @@ Control fields (`Sequence`, `SkipIfSuperseded`, `Ephemeral`) are intentionally *
 
 Once changes are categorized, the status transition is determined by priority:
 
-1. **No changes / Robin-only changes / Auth-only changes** → Config is marked as **Applied** immediately. The cluster stays in its current status (typically Ready). No cluster operation is triggered. Auth changes are applied to all running nodes via `CONFIG SET requirepass` + `CONFIG SET masterauth` before the status is updated.
+1. **No changes / Robin-only changes / Auth-only changes / In-place-only changes** → Config is marked as **Applied** immediately. The cluster stays in its current status (typically Ready). No cluster operation is triggered. Auth changes are applied to all running nodes via `CONFIG SET requirepass` + `CONFIG SET masterauth` before the status is updated, and in-place changes are applied to the Service and the PodDisruptionBudget.
 2. **Topology changes (scaling)** → Takes priority over all other changes.
    - If primaries increased OR (primaries unchanged AND replicas increased) → **ScalingUp**
    - If primaries decreased OR (primaries unchanged AND replicas decreased) → **ScalingDown**

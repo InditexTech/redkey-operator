@@ -33,11 +33,17 @@ If any reconciler interval field is omitted from the CR, Robin keeps the value i
 
 ### Settings that are *not* hot-reloadable
 
-Only `spec.robin.config` and `spec.auth.secret` are applied in-flight. Any change that
-alters the Redis pod template — `image`, `version`, `config` (the Redis configuration),
-`resources`, `labels`, `annotations`, `override`, or `pdb` — recycles the Redis pods
-through the zero-downtime [upgrade](upgrade.md) flow instead of being hot-reloaded.
+Only `spec.robin.config` and `spec.auth.secret` are applied in-flight to the running
+processes. Any change that alters the Redis pod template — `image`, `version`, `config`
+(the Redis configuration), `resources`, `labels`, `annotations`, `storage` or
+`override.statefulSet` — recycles the Redis pods through the zero-downtime
+[upgrade](upgrade.md) flow instead of being hot-reloaded.
 Topology fields (`primaries`, `replicasPerPrimary`) are handled by [scaling](scaling.md).
+
+`spec.override.service` and `spec.pdb` are a third case: they are applied **in place** to
+the headless Service and the PodDisruptionBudget. No pod is recycled, no cluster operation
+runs, and the configuration is `Applied` as soon as Robin has updated those objects. If
+they come together with a scale or an upgrade, that operation applies them.
 See [Which changes recycle the Redis pods?](cluster-configuration.md#which-changes-recycle-the-redis-pods)
 for the full classification.
 
