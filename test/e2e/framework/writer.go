@@ -43,7 +43,11 @@ var ErrWriterHistoryIncomplete = errors.New("the writer log does not start at wr
 // from a seed of the cluster's Service that reports cluster_state:ok, and picks another one after
 // an error: the headless Service also publishes pods that have not joined the cluster yet, which
 // answer every key with CLUSTERDOWN, and redis-cli would otherwise stick to the pod whose IP is
-// closest to its own.
+// closest to its own. It also publishes the pods that are being deleted, and once the network of one
+// is gone a connection to its address is dropped, not refused, so the search for a seed gives up on an
+// address after a connection timeout of 300 ms (-t 0.3, about 0.6 s in all) instead of the 2 s bound
+// of the command: with 2 s, every dead address that the shuffle picked added 2 s to the time without an
+// acknowledged write, which measured the probe and not the cluster (redkey-operator#239).
 //
 // Every line also goes to a file of the pod, which is what the results are read from: the kubelet rotates the
 // container log at 10 MiB, about 2.6 hours of writes, and the API serves only the current file, so a soak longer
@@ -54,7 +58,7 @@ seed=""
 while [ ! -f %[1]s ]; do
   if [ -z "$seed" ]; then
     for ip in $(getent ahostsv4 %[2]s | awk '{print $1}' | sort -u | shuf); do
-      if timeout 2 redis-cli -h "$ip" cluster info 2>/dev/null | grep -q '^cluster_state:ok'; then
+      if timeout 2 redis-cli -t 0.3 -h "$ip" cluster info 2>/dev/null | grep -q '^cluster_state:ok'; then
         seed=$ip
         break
       fi

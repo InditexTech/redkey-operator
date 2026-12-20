@@ -276,7 +276,11 @@ four partitions showed nothing, which means that the fault is not being injected
 #### Client limits
 
 The probe pod writes a key about every 50 ms through the Service, like a cluster-aware client: it
-starts from a node that reports `cluster_state:ok` and picks another one after an error. It records
+starts from a node that reports `cluster_state:ok` and picks another one after an error. It looks for that
+node among the addresses of the headless Service, which also publishes the pods that are being deleted; once
+the network of one is gone a connection to it is dropped rather than refused, so the search gives up on an
+address after a connection timeout of 300 ms (about 0.6 s in all). With the 2 s bound of the command that it
+used before, each dead address that it tried added 2 s to the time without an acknowledged write (#239). It records
 each write in a file of the pod, which the specs read a piece at a time, and not only in its container
 log: the kubelet rotates that at 10 MiB, about 2.6 hours of writes, and a soak of three hours saw only
 its last 25 minutes (#206). A history that does not start at the first write fails the spec. After each
