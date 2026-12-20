@@ -15,10 +15,15 @@ This document describes the Redis image/configuration upgrade mechanism implemen
 The mechanism triggers when a new `RedkeyConfig` changes any field that alters the
 Redis pod template while the cluster is in `Ready` status. This includes not only the
 `image`, `version`, and `redisConfig` fields, but also `resources`, `labels`,
-`annotations`, `override`, and `pdb`. Any of these changes recycles the pods through the
-same zero-downtime Rolling N+1 (or Fast Upgrade) flow described below. Pure scaling
-changes (`primaries`/`replicasPerPrimary`) are handled by [scaling](scaling.md) instead,
-and Robin-only configuration changes are hot-reloaded without recycling pods.
+`annotations`, `storage` and `override.statefulSet`. Any of these changes recycles the pods
+through the same zero-downtime Rolling N+1 (or Fast Upgrade) flow described below. Pure
+scaling changes (`primaries`/`replicasPerPrimary`) are handled by [scaling](scaling.md)
+instead, and Robin-only configuration changes are hot-reloaded without recycling pods.
+
+Changes to `spec.override.service` and `spec.pdb` do not belong to the pod template, so
+they never start an upgrade: Robin applies them to the headless Service and the
+PodDisruptionBudget in place, with no pod recycled. When they come together with a change
+that needs an upgrade, the upgrade applies them.
 
 **Auth changes** (`spec.auth`) are also applied in-place via hot-reload (`CONFIG SET
 requirepass` + `CONFIG SET masterauth`) — no pod recycling, no rolling upgrade. If an auth

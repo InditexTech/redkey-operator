@@ -138,7 +138,8 @@ accordingly:
 |--------|--------|
 | `primaries`, `replicasPerPrimary` | [Scaling](scaling.md) (no full recycle; nodes are added/removed and slots rebalanced) |
 | `image`, `version`, `config` (`redisConfig`) | [Upgrade](upgrade.md) — pods recycled with the new template |
-| `resources`, `labels`, `annotations`, `override`, `pdb` | [Upgrade](upgrade.md) — pods recycled with the new template |
+| `resources`, `labels`, `annotations`, `storage`, `override.statefulSet` | [Upgrade](upgrade.md) — pods recycled with the new template |
+| `override.service`, `pdb` | Applied **in place** to the Service and the PodDisruptionBudget; **no** pod recycle and no cluster operation |
 | `robin` configuration only | Hot-reloaded by Robin; **no** pod recycle |
 | `purgeKeysOnRebalance` only | Recorded; no recycle on its own |
 
