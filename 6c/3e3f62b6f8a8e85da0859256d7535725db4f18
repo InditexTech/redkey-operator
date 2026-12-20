@@ -1,0 +1,29 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_a0f0e48085044b 78
+docs/operator-guide/cluster-configuration.md
+  s_00d6d1a4b466b8::t_3eb06dce32d38f 141-142
+docs/operator-guide/dynamic-configuration.md
+  s_00d6d1a4b466b8::t_aa2b6ee19afec4 36-40,42-46
+docs/operator-guide/object-overrides.md
+  s_00d6d1a4b466b8::t_5fff3d1248780c 158-161
+docs/operator-guide/upgrade.md
+  s_00d6d1a4b466b8::t_44846ffe39d7c5 18-26
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_563c0820894491 225,231-232,243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "6c3e3f62b6f8a8e85da0859256d7535725db4f18",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
