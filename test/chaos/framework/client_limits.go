@@ -134,19 +134,28 @@ var (
 		Gap: 3, FailedBase: 8, FailedPerFault: 8, Streak: 6,
 		Recovery: RecoveryBounds{Back: 13, Waited: 13, Exposure: 13},
 	}
+	// LimitsScaleWithUpgrade is for a window of a change of the topology and an upgrade in the same update: two
+	// operations back to back, each with its own slot migrations and handovers, whose failed writes are isolated
+	// ones (2 to 6 in 8 windows, never two in a row) and add up, so it has the base of a window of two operations
+	// and not of one (#259).
+	LimitsScaleWithUpgrade = ClientLimits{
+		Gap: 3, FailedBase: 12, FailedPerFault: 8, Streak: 6,
+		Recovery: RecoveryBounds{Back: 13, Waited: 13, Exposure: 13},
+	}
 	// LimitsSoakOperation is for an operation of the soak, whose faults are drawn from every kind,
 	// abrupt ones included: some of them (a primary restarted in its pod, a partition) fail many more
-	// writes than a deletion does. The failed writes in a row are 24: a write to a node that does not
+	// writes than a deletion does. The failed writes in a row are 36: a write to a node that does not
 	// answer blocks for 5 s and one that is answered with CLUSTERDOWN fails at once, so a gap of two
-	// steps of 5 s (two primaries lost close together) can be followed by a dozen fast failures before a
-	// write succeeds, which makes the streak a count of attempts and not a measure of time (#193).
+	// steps of 5 s (two primaries lost close together) can be followed by a dozen or more fast failures
+	// before a write succeeds, which makes the streak a count of attempts and not a measure of time
+	// (#193, #259: 15 and then 18 were seen, with a gap of 10.2 s that the gap limit already bounds).
 	LimitsSoakOperation = ClientLimits{
-		Gap: 3, FailedBase: 24, FailedPerFault: 80, Streak: 24,
+		Gap: 3, FailedBase: 24, FailedPerFault: 80, Streak: 36,
 		Recovery: RecoveryBounds{Back: 21, Waited: 12, Exposure: 21},
 	}
 	// LimitsSoak is for a whole soak: many faults and operations, so what counts is the fraction. Its streak is
 	// the longest of any operation of the soak, so it is the one of LimitsSoakOperation.
-	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 24}
+	LimitsSoak = ClientLimits{Gap: 3, FailedRatio: 0.022, Streak: 36}
 
 	// A cluster without replicas has no failover: while a primary is lost (a pod that is deleted, killed,
 	// restarted or cut off from the cluster) the shard has no node, and with the default

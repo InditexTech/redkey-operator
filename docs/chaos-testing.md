@@ -298,8 +298,9 @@ recovery with the limits of that kind of window:
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
 | An upgrade or a change of the topology with no fault; the `forced` specs have a window of two operations (the undo of an upgrade that cannot start and the upgrade after it, or two upgrades in a row) and count one fault | 3 node timeouts | 8, plus 8 per fault | 6 |
-| An operation of the soak with faults injected while it runs | 3 node timeouts | 24, plus 80 per fault | 24 |
-| A whole soak | 3 node timeouts | 2.2 % of the writes | 24 |
+| A change of the topology and an upgrade in the same update (a scale and then a rolling upgrade, one window of two operations) | 3 node timeouts | 12, plus 8 per fault | 6 |
+| An operation of the soak with faults injected while it runs | 3 node timeouts | 24, plus 80 per fault | 36 |
+| A whole soak | 3 node timeouts | 2.2 % of the writes | 36 |
 
 The node timeout is the `cluster-node-timeout` of the cluster, read from a Redis node (5 s with
 Robin's default), so the limits keep their meaning if it changes. A fault is each Redis pod deleted
@@ -358,16 +359,28 @@ streak counts attempts, not time, and the gap already bounds the outage. The fou
 gap had a streak of 2 or 3, and of the 91 operations of the two soaks of that day all had 4 or less except that one, so the
 failed writes in a row of an operation of the soak go from 12 to 24 (the 15 seen is 63 %), and so do those of a whole soak,
 which are the longest of any of its operations. The gap is not raised.
+
+Run 50688103446 left two kinds of window at 75 % of their limit, above the 70 % of the calibration, without any over it (#259).
+The streak of a scale-up of the soak was 18 against 24, with a gap of 10.2 s of 15 s (68 %) and 0.80 % of the writes failed
+against 2.2 %: the same mechanism as the 15 above, two writes that block for 5 s followed by quick failures, and all the other
+windows of the logs saved that have that limit had 8 or less, so the 15 and the 18 are the outliers and the next one can
+exceed 24. The failed writes in a row of an operation of the soak and of a whole soak go from 24 to 36 (the 18 seen is 50 %);
+the gap, which is what bounds the outage, is not raised. The four windows of a change of the topology together with an
+upgrade, which are two operations back to back, failed 2, 2, 5 and 6 writes of the 8 of `LimitsOperation` (75 %, and the
+same on Kind for the persistent variant), with a gap of 0.1 s to 0.3 s and never two in a row: isolated failures of the slot
+migrations of the scale and the handovers of the upgrade, which add up. They have their own limits, with a base of 12 (the 6
+seen is 50 %), and the windows of one operation keep the 8.
 Run the workflow in `warn` mode on a new runner before enforcing it there and compare the `LIMITS` lines
 with the values below, which are the worst seen on the hosted runners (all the runs above):
 
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
 | No primary lost | 0.6 s | 3 | 2 |
+| A change of the topology together with an upgrade (two operations) | 0.3 s | 6 | 1 |
 | A primary lost (a primary killed without grace included) | 11.2 s | 16 | 4 |
 | A replica and then the primary of the same shard | 5.6 s | 3 | 1 |
-| An operation of the soak | 10.8 s | 121 (with 5 faults; 110 with 2) | 15 |
-| A whole soak | 10.8 s | 1.31 % | 15 |
+| An operation of the soak | 10.8 s | 121 (with 5 faults; 110 with 2) | 18 |
+| A whole soak | 10.8 s | 1.31 % | 18 |
 | An abrupt fault on a replica | 1.3 s | 1 | 1 |
 | A primary whose container crashes or is OOM-killed | 5.2 s | 46 | 4 |
 | A primary cut off from the cluster | 0.3 s | 22 | 4 |
