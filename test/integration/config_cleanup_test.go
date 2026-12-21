@@ -299,4 +299,120 @@ var _ = Describe("Cleanup of Superseded Configs", func() {
 			Expect(configs[0].Spec.Sequence).To(Equal(2))
 		})
 	})
+
+	// growConfigs creates the cluster and as many configs as total, one for each change of its primaries.
+	growConfigs := func(clusterName string, total int) types.NamespacedName {
+		namespacedName := types.NamespacedName{Name: clusterName, Namespace: namespace}
+		Expect(k8sClient.Create(ctx, newTestCluster(clusterName, namespace))).To(Succeed())
+		reconcileCluster(ctx, namespacedName)
+		for range total - 1 {
+			var cl redisv1.Redkey
+			Expect(k8sClient.Get(ctx, namespacedName, &cl)).To(Succeed())
+			cl.Spec.Primaries++
+			Expect(k8sClient.Update(ctx, &cl)).To(Succeed())
+			reconcileCluster(ctx, namespacedName)
+		}
+		Expect(listConfigs(ctx, clusterName, namespace)).To(HaveLen(total))
+		return namespacedName
+	}
+
+	// redkey-operator#86: the cleanup is anchored at the last Applied config, so with none, or with superseded ones
+	// after it, every config was kept. The history is capped at 10.
+	Context("When no Applied config exists and the history is over the cap", Ordered, func() {
+		const clusterName = "cleanup-cap-no-applied"
+		var namespacedName types.NamespacedName
+
+		BeforeAll(func() {
+			namespacedName = growConfigs(clusterName, 13)
+			// [Superseded x12, InProgress]: a spec that Robin never converges, each change superseding the last
+			configs := listConfigs(ctx, clusterName, namespace)
+			for i := range 12 {
+				configs[i].Status.ConfigPhase = redisv1.ConfigPhaseSuperseded
+				updateConfigStatus(ctx, &configs[i])
+			}
+			configs[12].Status.ConfigPhase = redisv1.ConfigPhaseInProgress
+			updateConfigStatus(ctx, &configs[12])
+		})
+
+		AfterAll(func() {
+			deleteCluster(ctx, clusterName, namespace)
+		})
+
+		It("should keep the 10 newest, the one in progress included", func() {
+			reconcileCluster(ctx, namespacedName)
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(10))
+			Expect(configs[0].Spec.Sequence).To(Equal(4))
+			Expect(configs[9].Spec.Sequence).To(Equal(13))
+			Expect(configs[9].Status.ConfigPhase).To(Equal(redisv1.ConfigPhaseInProgress))
+		})
+	})
+
+	Context("When superseded configs follow the last Applied one and the history is over the cap", Ordered, func() {
+		const clusterName = "cleanup-cap-after-applied"
+		var namespacedName types.NamespacedName
+
+		BeforeAll(func() {
+			namespacedName = growConfigs(clusterName, 13)
+			// [Applied, Superseded x11, InProgress]
+			configs := listConfigs(ctx, clusterName, namespace)
+			configs[0].Status.ConfigPhase = redisv1.ConfigPhaseApplied
+			configs[0].Status.Status = redisv1.ClusterStatusReady
+			updateConfigStatus(ctx, &configs[0])
+			for i := 1; i < 12; i++ {
+				configs[i].Status.ConfigPhase = redisv1.ConfigPhaseSuperseded
+				updateConfigStatus(ctx, &configs[i])
+			}
+			configs[12].Status.ConfigPhase = redisv1.ConfigPhaseInProgress
+			updateConfigStatus(ctx, &configs[12])
+		})
+
+		AfterAll(func() {
+			deleteCluster(ctx, clusterName, namespace)
+		})
+
+		It("should delete the oldest superseded ones and keep the last Applied and the last config", func() {
+			reconcileCluster(ctx, namespacedName)
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(10))
+			Expect(configs[0].Spec.Sequence).To(Equal(1))
+			Expect(configs[0].Status.ConfigPhase).To(Equal(redisv1.ConfigPhaseApplied))
+			Expect(configs[1].Spec.Sequence).To(Equal(5))
+			Expect(configs[9].Spec.Sequence).To(Equal(13))
+		})
+	})
+
+	// Robin applies the first config that is Pending or InProgress, one after another: the one in progress is not the
+	// last, and deleting it would abandon the operation that it is running.
+	Context("When the configs that are over the cap are not finished", Ordered, func() {
+		const clusterName = "cleanup-cap-not-finished"
+		var namespacedName types.NamespacedName
+
+		BeforeAll(func() {
+			namespacedName = growConfigs(clusterName, 13)
+			// [Applied, InProgress, Pending x11]: an upgrade that cannot start, with the changes queued behind it
+			configs := listConfigs(ctx, clusterName, namespace)
+			configs[0].Status.ConfigPhase = redisv1.ConfigPhaseApplied
+			configs[0].Status.Status = redisv1.ClusterStatusReady
+			updateConfigStatus(ctx, &configs[0])
+			configs[1].Status.ConfigPhase = redisv1.ConfigPhaseInProgress
+			updateConfigStatus(ctx, &configs[1])
+		})
+
+		AfterAll(func() {
+			deleteCluster(ctx, clusterName, namespace)
+		})
+
+		It("should delete none of them", func() {
+			reconcileCluster(ctx, namespacedName)
+			reconcileCluster(ctx, namespacedName)
+
+			configs := listConfigs(ctx, clusterName, namespace)
+			Expect(configs).To(HaveLen(13))
+			Expect(configs[1].Spec.Sequence).To(Equal(2))
+			Expect(configs[1].Status.ConfigPhase).To(Equal(redisv1.ConfigPhaseInProgress))
+		})
+	})
 })

@@ -490,8 +490,6 @@ func (r *RedkeyReconciler) cleanupSupersededConfigs(ctx context.Context, configs
 		return configs, nil
 	}
 
-	log := logf.FromContext(ctx)
-
 	lastApplied := -1
 	for i := len(configs) - 1; i >= 0; i-- {
 		if configs[i].Status.ConfigPhase == redisv1.ConfigPhaseApplied {
@@ -505,18 +503,84 @@ func (r *RedkeyReconciler) cleanupSupersededConfigs(ctx context.Context, configs
 	}
 
 	for i := 0; i < lastApplied; i++ {
-		if err := r.Delete(ctx, &configs[i]); err != nil {
-			if !errors.IsNotFound(err) {
-				return configs[i:], err
-			}
-			// Already gone (concurrent reconcile deleted it): don't double-count.
-			continue
+		if err := r.deleteHistoryConfig(ctx, &configs[i]); err != nil {
+			return configs[i:], err
 		}
-		redkeyCleanupDeletedConfigs.Inc()
-		log.Info("Deleted superseded RedkeyConfig", "config", configs[i].Name)
 	}
 
 	return configs[lastApplied:], nil
+}
+
+// maxConfigHistory is the most RedkeyConfigs that the operator keeps for a Redkey. It mirrors the default
+// RevisionHistoryLimit of Kubernetes. Configs that Robin has not finished (Pending, InProgress) and the last Applied one
+// are never deleted for it, so a cluster can hold more while it has that many to apply.
+const maxConfigHistory = 10
+
+// configsOverHistoryCap returns the indexes of the configs to delete so that no more than limit are kept, oldest first.
+// configs must be sorted by sequence ascending. The ones that are never deleted are the last one (the config of the
+// desired generation, which the status and the next config are built from), the last Applied (the baseline that Robin
+// compares each config with and that carries the marks that outlive it), and every one that Robin has not finished:
+// it applies the first config that is Pending or InProgress, one after another, and deleting the one that it is applying
+// would abandon an operation half way (the upgrade record of a Rolling N+1 upgrade belongs to its config). Only the
+// terminal ones, Superseded and the Applied ones that an Applied one followed, are history.
+func configsOverHistoryCap(configs []redisv1.RedkeyConfig, limit int) []int {
+	excess := len(configs) - limit
+	if excess <= 0 {
+		return nil
+	}
+	lastApplied := -1
+	for i := len(configs) - 1; i >= 0; i-- {
+		if configs[i].Status.ConfigPhase == redisv1.ConfigPhaseApplied {
+			lastApplied = i
+			break
+		}
+	}
+	var over []int
+	for i := 0; i < len(configs)-1 && len(over) < excess; i++ {
+		if i != lastApplied && isTerminalConfigPhase(configs[i].Status.ConfigPhase) {
+			over = append(over, i)
+		}
+	}
+	return over
+}
+
+// capConfigHistory deletes the oldest history configs of the cluster until no more than maxConfigHistory are left (see
+// configsOverHistoryCap). It bounds what cleanupSupersededConfigs does not: that one is anchored at the last Applied
+// config, so a cluster that never reaches one, or that supersedes configs after it, kept every one of them.
+func (r *RedkeyReconciler) capConfigHistory(ctx context.Context, configs []redisv1.RedkeyConfig) ([]redisv1.RedkeyConfig, error) {
+	over := configsOverHistoryCap(configs, maxConfigHistory)
+	if len(over) == 0 {
+		if len(configs) > maxConfigHistory {
+			logf.FromContext(ctx).V(1).Info("The RedkeyConfig history is over its cap, but what is left has not been applied",
+				"configs", len(configs), "cap", maxConfigHistory)
+		}
+		return configs, nil
+	}
+	deleted := make(map[int]bool, len(over))
+	for _, i := range over {
+		if err := r.deleteHistoryConfig(ctx, &configs[i]); err != nil {
+			return configs, err
+		}
+		deleted[i] = true
+	}
+	kept := make([]redisv1.RedkeyConfig, 0, len(configs)-len(deleted))
+	for i := range configs {
+		if !deleted[i] {
+			kept = append(kept, configs[i])
+		}
+	}
+	return kept, nil
+}
+
+// deleteHistoryConfig deletes a config of the history. One that is already gone (a concurrent reconcile deleted it) is
+// not an error and is not counted twice.
+func (r *RedkeyReconciler) deleteHistoryConfig(ctx context.Context, config *redisv1.RedkeyConfig) error {
+	if err := r.Delete(ctx, config); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	redkeyCleanupDeletedConfigs.Inc()
+	logf.FromContext(ctx).Info("Deleted superseded RedkeyConfig", "config", config.Name, "configPhase", config.Status.ConfigPhase)
+	return nil
 }
 
 func conditionStatus(b bool) metav1.ConditionStatus {

@@ -168,6 +168,14 @@ func (r *RedkeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 
+		// Bound the history that the cleanup above does not reach: with no Applied config, or with superseded ones after it.
+		configs, err = r.capConfigHistory(ctx, configs)
+		if err != nil {
+			log.Error(err, "Failed to cap the RedkeyConfig history")
+			redkeyReconcileStageErrors.WithLabelValues("cap_config_history").Inc()
+			return ctrl.Result{}, err
+		}
+
 		// Aggregate status from highest-sequence config into Redkey status
 		if err := r.aggregateStatus(ctx, &cluster, configs); err != nil {
 			log.Error(err, "Failed to aggregate status")
