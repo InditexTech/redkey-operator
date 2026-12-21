@@ -136,10 +136,10 @@ var (
 	}
 	// LimitsScaleWithUpgrade is for a window of a change of the topology and an upgrade in the same update: two
 	// operations back to back, each with its own slot migrations and handovers, whose failed writes are isolated
-	// ones (2 to 6 in 8 windows, never two in a row) and add up, so it has the base of a window of two operations
-	// and not of one (#259).
+	// ones (1 to 10 in 16 windows, never two in a row) that add up with the shards that they move, so it has a
+	// base of its own and not the one of a single operation (#259, #261).
 	LimitsScaleWithUpgrade = ClientLimits{
-		Gap: 3, FailedBase: 12, FailedPerFault: 8, Streak: 6,
+		Gap: 3, FailedBase: 20, FailedPerFault: 8, Streak: 6,
 		Recovery: RecoveryBounds{Back: 13, Waited: 13, Exposure: 13},
 	}
 	// LimitsSoakOperation is for an operation of the soak, whose faults are drawn from every kind,

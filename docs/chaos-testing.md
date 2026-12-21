@@ -298,7 +298,7 @@ recovery with the limits of that kind of window:
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
 | An upgrade or a change of the topology with no fault; the `forced` specs have a window of two operations (the undo of an upgrade that cannot start and the upgrade after it, or two upgrades in a row) and count one fault | 3 node timeouts | 8, plus 8 per fault | 6 |
-| A change of the topology and an upgrade in the same update (a scale and then a rolling upgrade, one window of two operations) | 3 node timeouts | 12, plus 8 per fault | 6 |
+| A change of the topology and an upgrade in the same update (a scale and then a rolling upgrade, one window of two operations) | 3 node timeouts | 20, plus 8 per fault | 6 |
 | An operation of the soak with faults injected while it runs | 3 node timeouts | 24, plus 80 per fault | 36 |
 | A whole soak | 3 node timeouts | 2.2 % of the writes | 36 |
 
@@ -370,13 +370,19 @@ upgrade, which are two operations back to back, failed 2, 2, 5 and 6 writes of t
 same on Kind for the persistent variant), with a gap of 0.1 s to 0.3 s and never two in a row: isolated failures of the slot
 migrations of the scale and the handovers of the upgrade, which add up. They have their own limits, with a base of 12 (the 6
 seen is 50 %), and the windows of one operation keep the 8.
+
+The three runs of the first gate (#261, the same commit, 12 more windows of that kind) failed 1 to 10 writes: 1, 2, 10 and 3
+in one run, 1, 1, 5 and 7 in another, and 1, 1, 8 and 9 in the third, always isolated (a streak of 1, a gap of 0.5 s at most).
+The worst used 83 % of the 12 and another 75 %, above the 70 % of the calibration: 12 was set with four windows, and what fails
+grows with the shards that the scale moves and the upgrade hands over, in a window of minutes with thousands of writes. The
+base is 20 (the 10 seen is 50 %). The gap and the failed writes in a row, which are what catch an outage, are not changed.
 Run the workflow in `warn` mode on a new runner before enforcing it there and compare the `LIMITS` lines
 with the values below, which are the worst seen on the hosted runners (all the runs above):
 
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
 | No primary lost | 0.6 s | 3 | 2 |
-| A change of the topology together with an upgrade (two operations) | 0.3 s | 6 | 1 |
+| A change of the topology together with an upgrade (two operations) | 0.5 s | 10 | 1 |
 | A primary lost (a primary killed without grace included) | 11.2 s | 16 | 4 |
 | A replica and then the primary of the same shard | 5.6 s | 3 | 1 |
 | An operation of the soak | 10.8 s | 121 (with 5 faults; 110 with 2) | 18 |
