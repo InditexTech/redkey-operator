@@ -23,6 +23,9 @@ import (
 	redisv1 "github.com/inditextech/redkey-operator/api/v1beta1"
 )
 
+// clusterGenerationAnnotation is the annotation of a RedkeyConfig with the generation of the Redkey that it was created for.
+const clusterGenerationAnnotation = "redkey.inditex.dev/cluster-generation"
+
 // listConfigs returns all RedkeyConfigs for the cluster from the cache, sorted by sequence (ascending).
 func (r *RedkeyReconciler) listConfigs(ctx context.Context, cluster *redisv1.Redkey) ([]redisv1.RedkeyConfig, error) {
 	return listConfigsFrom(ctx, r.Client, cluster)
@@ -49,7 +52,7 @@ func listConfigsFrom(ctx context.Context, reader client.Reader, cluster *redisv1
 func needsNewConfig(cluster *redisv1.Redkey, latestConfig *redisv1.RedkeyConfig) bool {
 	// If a config exists and it was created for the current generation of the cluster, we don't need a new one.
 	if latestConfig != nil {
-		if genStr := latestConfig.Annotations["redkey.inditex.dev/cluster-generation"]; genStr != "" {
+		if genStr := latestConfig.Annotations[clusterGenerationAnnotation]; genStr != "" {
 			if parsedGen, err := strconv.ParseInt(genStr, 10, 64); err == nil {
 				if parsedGen >= cluster.Generation {
 					return false
@@ -59,6 +62,29 @@ func needsNewConfig(cluster *redisv1.Redkey, latestConfig *redisv1.RedkeyConfig)
 	}
 	// Fallback to cluster's observed generation
 	return cluster.Status.ObservedGeneration < cluster.Generation
+}
+
+// desiredConfig returns the config that carries the desired generation of the cluster, or nil when none does yet. It is
+// the one with the highest sequence, since configs are applied in order and that one ends the rollout, provided that its
+// cluster-generation annotation is not below the generation. A config without a valid annotation, created by an earlier
+// operator, carries it when the operator had observed the generation, as needsNewConfig assumes.
+func desiredConfig(cluster *redisv1.Redkey, configs []redisv1.RedkeyConfig) *redisv1.RedkeyConfig {
+	if len(configs) == 0 {
+		return nil
+	}
+	highest := &configs[len(configs)-1]
+	if genStr := highest.Annotations[clusterGenerationAnnotation]; genStr != "" {
+		if parsedGen, err := strconv.ParseInt(genStr, 10, 64); err == nil {
+			if parsedGen >= cluster.Generation {
+				return highest
+			}
+			return nil
+		}
+	}
+	if cluster.Status.ObservedGeneration >= cluster.Generation {
+		return highest
+	}
+	return nil
 }
 
 // createNewConfig increments the sequence counter and creates a new RedkeyConfig.
@@ -78,7 +104,7 @@ func (r *RedkeyReconciler) createNewConfig(ctx context.Context, cluster *redisv1
 				ClusterLabel: cluster.Name,
 			}),
 			Annotations: mergeMeta(derefMap(cluster.Spec.Annotations), nil, map[string]string{
-				"redkey.inditex.dev/cluster-generation": strconv.FormatInt(cluster.Generation, 10),
+				clusterGenerationAnnotation: strconv.FormatInt(cluster.Generation, 10),
 			}),
 		},
 		Spec: redisv1.RedkeyConfigSpec{
@@ -184,7 +210,10 @@ func (r *RedkeyReconciler) aggregateStatus(ctx context.Context, cluster *redisv1
 		return nil
 	}
 
+	// The active config says what the cluster is doing and how healthy it is; the config of the desired generation says
+	// whether that generation has been rolled out. They differ while the config of a spec change has not been started.
 	activeConfig := selectActiveConfig(configs)
+	desired := desiredConfig(cluster, configs)
 
 	// Capture the generation from the reconcile-start snapshot. ObservedGeneration must reflect
 	// the generation whose config we have actually created/aggregated in this reconcile, not the
@@ -210,7 +239,7 @@ func (r *RedkeyReconciler) aggregateStatus(ctx context.Context, cluster *redisv1
 		latest.Status.Status = activeConfig.Status.Status
 		latest.Status.Substatus = activeConfig.Status.Substatus
 		latest.Status.Nodes = emptyNodesIfNil(activeConfig.Status.Nodes)
-		latest.Status.Conditions = aggregateConditions(latest.Status.Conditions, activeConfig, observedGeneration)
+		latest.Status.Conditions = aggregateConditions(latest.Status.Conditions, activeConfig, desired, observedGeneration)
 		latest.Status.Phase = computePhaseFromConditions(latest.Status.Conditions)
 		latest.Status.LastUpdatedAt = &now
 		latest.Status.ObservedGeneration = observedGeneration
@@ -276,6 +305,10 @@ const (
 	reasonScaledToZero = "ScaledToZero"
 	// reasonScalingFromZero: a scale-up from zero was observed but not yet aggregated from a config.
 	reasonScalingFromZero = "ScalingFromZero"
+	// reasonConfigNotCreated: no RedkeyConfig carries the desired generation yet.
+	reasonConfigNotCreated = "ConfigNotCreated"
+	// reasonConfigNotApplied: the RedkeyConfig that carries the desired generation has not been started.
+	reasonConfigNotApplied = "ConfigNotApplied"
 	// reasonReconciling: health is unknown because no settled health report is available.
 	reasonReconciling = "Reconciling"
 	// reasonIdle: no configuration is being applied, so there is nothing that can fail to progress.
@@ -306,17 +339,47 @@ func setHealthConditionsUnknown(conditions *[]metav1.Condition, reason, message 
 	}
 }
 
-func aggregateConditions(existingConditions []metav1.Condition, highestConfig *redisv1.RedkeyConfig, generation int64) []metav1.Condition {
+// aggregateConditions builds the conditions of the Redkey. activeConfig is the config that the cluster is running (it
+// gives the health and Progressing conditions); desiredConfig is the one that carries the desired generation, or nil
+// when none does (it gives Ready and ConfigPending).
+func aggregateConditions(
+	existingConditions []metav1.Condition, activeConfig, desiredConfig *redisv1.RedkeyConfig, generation int64,
+) []metav1.Condition {
 	conditions := append([]metav1.Condition(nil), existingConditions...)
 
-	setCondition(&conditions, conditionReady, conditionStatus(isConfigReady(highestConfig)), reasonStatusAggregated, generation)
-	setCondition(&conditions, conditionConfigPending, conditionStatus(!isTerminalConfigPhase(highestConfig.Status.ConfigPhase)), reasonStatusAggregated, generation)
-	setCondition(&conditions, conditionError, conditionStatus(hasConfigError(highestConfig)), reasonStatusAggregated, generation)
-
-	aggregateHealthConditions(&conditions, highestConfig, generation)
-	aggregateProgressingCondition(&conditions, highestConfig, generation)
+	setLifecycleConditions(&conditions, activeConfig, desiredConfig, generation)
+	aggregateHealthConditions(&conditions, activeConfig, generation)
+	aggregateProgressingCondition(&conditions, activeConfig, generation)
 
 	return conditions
+}
+
+// setLifecycleConditions sets Ready, ConfigPending and Error. Ready and ConfigPending follow the config of the desired
+// generation, so that a config that has not been started does not inherit the Ready of the one applied before it
+// (a pending config is not the active one: Robin has not started it). Error keeps following the config that the
+// cluster runs: a failed one stays visible until another is applied.
+func setLifecycleConditions(conditions *[]metav1.Condition, active, desired *redisv1.RedkeyConfig, generation int64) {
+	var reason, message string
+	switch {
+	case desired == nil:
+		reason = reasonConfigNotCreated
+		message = fmt.Sprintf("No RedkeyConfig carries generation %d yet", generation)
+	case desired != active && !isTerminalConfigPhase(desired.Status.ConfigPhase):
+		reason = reasonConfigNotApplied
+		message = fmt.Sprintf("RedkeyConfig %s carries generation %d and has not been applied yet", desired.Name, generation)
+	default:
+		setCondition(conditions, conditionReady, conditionStatus(isConfigReady(desired)), reasonStatusAggregated, generation)
+		setCondition(conditions, conditionConfigPending, conditionStatus(!isTerminalConfigPhase(desired.Status.ConfigPhase)), reasonStatusAggregated, generation)
+		setCondition(conditions, conditionError, conditionStatus(hasConfigError(desired)), reasonStatusAggregated, generation)
+		return
+	}
+	meta.SetStatusCondition(conditions, metav1.Condition{
+		Type: conditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: generation,
+	})
+	meta.SetStatusCondition(conditions, metav1.Condition{
+		Type: conditionConfigPending, Status: metav1.ConditionTrue, Reason: reason, Message: message, ObservedGeneration: generation,
+	})
+	setCondition(conditions, conditionError, conditionStatus(hasConfigError(active)), reasonStatusAggregated, generation)
 }
 
 // aggregateProgressingCondition mirrors Robin's Progressing condition from the config that is being applied onto the

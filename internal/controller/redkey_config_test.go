@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -936,7 +937,7 @@ func TestAggregateConditions_PreserveUnchangedTransitionTimes(t *testing.T) {
 		},
 	}
 
-	aggregated := aggregateConditions(conditions, config, 1)
+	aggregated := aggregateConditions(conditions, config, config, 1)
 
 	readyCondition := meta.FindStatusCondition(aggregated, "Ready")
 	require.NotNil(t, readyCondition)
@@ -967,7 +968,7 @@ func TestAggregateConditions_HealthConditions_CopiedWhenSettled(t *testing.T) {
 		},
 	}
 
-	aggregated := aggregateConditions(nil, config, 3)
+	aggregated := aggregateConditions(nil, config, config, 3)
 
 	healthy := meta.FindStatusCondition(aggregated, redisv1.ConditionHealthy)
 	require.NotNil(t, healthy)
@@ -1006,7 +1007,7 @@ func TestAggregateConditions_HealthConditions_UnknownWhileReconciling(t *testing
 		},
 	}
 
-	aggregated := aggregateConditions(nil, config, 1)
+	aggregated := aggregateConditions(nil, config, config, 1)
 
 	for _, condType := range healthConditionTypes {
 		c := meta.FindStatusCondition(aggregated, condType)
@@ -1075,7 +1076,7 @@ func TestAggregateConditions_Progressing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := &redisv1.RedkeyConfig{Status: redisv1.RedkeyConfigStatus{ConfigPhase: tc.phase, Conditions: tc.reported}}
 
-			aggregated := aggregateConditions(nil, config, 4)
+			aggregated := aggregateConditions(nil, config, config, 4)
 
 			got := meta.FindStatusCondition(aggregated, redisv1.ConditionProgressing)
 			require.NotNil(t, got)
@@ -1094,11 +1095,11 @@ func TestAggregateConditions_Progressing_ClearedWhenTheConfigSettles(t *testing.
 			{Type: redisv1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: redisv1.ReasonNoProgress, Message: "stuck"},
 		},
 	}}
-	conditions := aggregateConditions(nil, stuck, 1)
+	conditions := aggregateConditions(nil, stuck, stuck, 1)
 	require.Equal(t, metav1.ConditionFalse, meta.FindStatusCondition(conditions, redisv1.ConditionProgressing).Status)
 
 	stuck.Status.ConfigPhase = redisv1.ConfigPhaseApplied
-	conditions = aggregateConditions(conditions, stuck, 1)
+	conditions = aggregateConditions(conditions, stuck, stuck, 1)
 
 	got := meta.FindStatusCondition(conditions, redisv1.ConditionProgressing)
 	assert.Equal(t, metav1.ConditionTrue, got.Status)
@@ -1159,12 +1160,13 @@ func TestComputePhaseFromConditions(t *testing.T) {
 }
 
 func TestAggregateConditions_SupersededConfigBehavesLikeApplied(t *testing.T) {
-	conditions := aggregateConditions(nil, &redisv1.RedkeyConfig{
+	superseded := &redisv1.RedkeyConfig{
 		Status: redisv1.RedkeyConfigStatus{
 			ConfigPhase: redisv1.ConfigPhaseSuperseded,
 			Status:      redisv1.ClusterPhaseError,
 		},
-	}, 1)
+	}
+	conditions := aggregateConditions(nil, superseded, superseded, 1)
 
 	readyCondition := meta.FindStatusCondition(conditions, "Ready")
 	require.NotNil(t, readyCondition)
@@ -1428,7 +1430,7 @@ func TestAggregateStatus_PendingConfigYieldsConfiguring(t *testing.T) {
 	assert.True(t, hasPendingCond, "Expected ConfigPending condition to be true")
 }
 
-func TestAggregateStatus_MultiplePendingUsesAppliedBaseline(t *testing.T) {
+func TestAggregateStatus_PendingConfigDoesNotInheritReadyFromAppliedBaseline(t *testing.T) {
 	s := getScheme()
 
 	cluster := &redisv1.Redkey{
@@ -1458,12 +1460,14 @@ func TestAggregateStatus_MultiplePendingUsesAppliedBaseline(t *testing.T) {
 		Scheme: s,
 	}
 
-	// Applied baseline + Pending (Robin hasn't started yet) → use Applied baseline → Phase = Ready
+	// Applied baseline + Pending (Robin hasn't started yet): the status mirrors the baseline that the cluster runs, but
+	// the pending config carries the desired generation, so the Redkey is not Ready
 	configs := []redisv1.RedkeyConfig{
 		{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-cluster-1",
-				Namespace: "default",
+				Name:        "test-cluster-1",
+				Namespace:   "default",
+				Annotations: map[string]string{clusterGenerationAnnotation: "1"},
 			},
 			Spec: redisv1.RedkeyConfigSpec{Sequence: 1},
 			Status: redisv1.RedkeyConfigStatus{
@@ -1473,8 +1477,9 @@ func TestAggregateStatus_MultiplePendingUsesAppliedBaseline(t *testing.T) {
 		},
 		{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-cluster-2",
-				Namespace: "default",
+				Name:        "test-cluster-2",
+				Namespace:   "default",
+				Annotations: map[string]string{clusterGenerationAnnotation: "2"},
 			},
 			Spec: redisv1.RedkeyConfigSpec{Sequence: 2},
 			Status: redisv1.RedkeyConfigStatus{
@@ -1486,9 +1491,14 @@ func TestAggregateStatus_MultiplePendingUsesAppliedBaseline(t *testing.T) {
 	err := r.aggregateStatus(context.TODO(), cluster, configs)
 	require.NoError(t, err)
 
-	// No InProgress config → falls back to Applied baseline → Phase = Ready
-	assert.Equal(t, redisv1.PhaseReady, cluster.Status.Phase)
+	// No InProgress config → the status is the one of the Applied baseline, and the Redkey is configuring until the
+	// pending config is applied (redkey-operator#253)
+	assert.Equal(t, redisv1.PhaseConfiguring, cluster.Status.Phase)
 	assert.Equal(t, redisv1.ClusterStatusReady, cluster.Status.Status)
+	ready := meta.FindStatusCondition(cluster.Status.Conditions, "Ready")
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionFalse, ready.Status)
+	assert.Equal(t, reasonConfigNotApplied, ready.Reason)
 }
 
 func TestAggregateStatus_InProgressWithQueuedPending(t *testing.T) {
@@ -1563,4 +1573,177 @@ func TestAggregateStatus_InProgressWithQueuedPending(t *testing.T) {
 	// Uses InProgress config, not the queued Pending one
 	assert.Equal(t, redisv1.PhaseConfiguring, cluster.Status.Phase)
 	assert.Equal(t, "ScalingUp", cluster.Status.Status)
+}
+
+func configForGeneration(seq int, phase, status, generation string) redisv1.RedkeyConfig {
+	cfg := redisv1.RedkeyConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cluster-%d", seq), Namespace: "default"},
+		Spec:       redisv1.RedkeyConfigSpec{Sequence: seq},
+		Status:     redisv1.RedkeyConfigStatus{ConfigPhase: phase, Status: status},
+	}
+	if generation != "" {
+		cfg.Annotations = map[string]string{clusterGenerationAnnotation: generation}
+	}
+	return cfg
+}
+
+// redkey-operator#253: the config of the desired generation is the one with the highest sequence, provided that it
+// carries the generation.
+func TestDesiredConfig(t *testing.T) {
+	applied1 := configForGeneration(1, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "1")
+	pending2 := configForGeneration(2, redisv1.ConfigPhasePending, "", "2")
+	legacy := configForGeneration(1, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "")
+	invalid := configForGeneration(1, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "not-a-number")
+
+	tests := []struct {
+		name     string
+		cluster  *redisv1.Redkey
+		configs  []redisv1.RedkeyConfig
+		wantName string // empty: none
+	}{
+		{"no configs", &redisv1.Redkey{ObjectMeta: metav1.ObjectMeta{Generation: 1}}, nil, ""},
+		{
+			"the highest config carries the generation",
+			&redisv1.Redkey{ObjectMeta: metav1.ObjectMeta{Generation: 2}},
+			[]redisv1.RedkeyConfig{applied1, pending2}, "test-cluster-2",
+		},
+		{
+			"the config of the generation has not been created yet",
+			&redisv1.Redkey{ObjectMeta: metav1.ObjectMeta{Generation: 2}, Status: redisv1.RedkeyStatus{ObservedGeneration: 2}},
+			[]redisv1.RedkeyConfig{applied1}, "",
+		},
+		{
+			"a config of a later generation carries it too",
+			&redisv1.Redkey{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+			[]redisv1.RedkeyConfig{applied1, pending2}, "test-cluster-2",
+		},
+		{
+			"a config without annotation carries the generation that the operator had observed",
+			&redisv1.Redkey{ObjectMeta: metav1.ObjectMeta{Generation: 3}, Status: redisv1.RedkeyStatus{ObservedGeneration: 3}},
+			[]redisv1.RedkeyConfig{legacy}, "test-cluster-1",
+		},
+		{
+			"a config without annotation does not carry a generation that the operator had not observed",
+			&redisv1.Redkey{ObjectMeta: metav1.ObjectMeta{Generation: 3}, Status: redisv1.RedkeyStatus{ObservedGeneration: 2}},
+			[]redisv1.RedkeyConfig{legacy}, "",
+		},
+		{
+			"an invalid annotation is treated as none",
+			&redisv1.Redkey{ObjectMeta: metav1.ObjectMeta{Generation: 3}, Status: redisv1.RedkeyStatus{ObservedGeneration: 3}},
+			[]redisv1.RedkeyConfig{invalid}, "test-cluster-1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := desiredConfig(tt.cluster, tt.configs)
+			if tt.wantName == "" {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tt.wantName, got.Name)
+		})
+	}
+}
+
+// redkey-operator#253: a config that has not been started does not inherit the Ready of the one applied before it, and
+// no config at all for the generation is not Ready either. The Error condition keeps following the config that runs.
+func TestAggregateConditions_ReadyFollowsTheConfigOfTheDesiredGeneration(t *testing.T) {
+	applied := configForGeneration(1, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "1")
+	failed := configForGeneration(1, redisv1.ConfigPhaseApplied, redisv1.ClusterPhaseError, "1")
+	pending := configForGeneration(2, redisv1.ConfigPhasePending, "", "2")
+	inProgress := configForGeneration(2, redisv1.ConfigPhaseInProgress, redisv1.ClusterStatusUpgrading, "2")
+	applied2 := configForGeneration(2, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "2")
+
+	tests := []struct {
+		name            string
+		active, desired *redisv1.RedkeyConfig
+		ready, pending  metav1.ConditionStatus
+		errored         metav1.ConditionStatus
+		reason          string
+	}{
+		{"the config of the generation is applied", &applied2, &applied2,
+			metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionFalse, reasonStatusAggregated},
+		{"the config of the generation is pending behind the applied one", &applied, &pending,
+			metav1.ConditionFalse, metav1.ConditionTrue, metav1.ConditionFalse, reasonConfigNotApplied},
+		{"the config of the generation is in progress", &inProgress, &inProgress,
+			metav1.ConditionFalse, metav1.ConditionTrue, metav1.ConditionFalse, reasonStatusAggregated},
+		{"no config carries the generation", &applied, nil,
+			metav1.ConditionFalse, metav1.ConditionTrue, metav1.ConditionFalse, reasonConfigNotCreated},
+		{"a failed config that runs is still an error while the next one is pending", &failed, &pending,
+			metav1.ConditionFalse, metav1.ConditionTrue, metav1.ConditionTrue, reasonConfigNotApplied},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conditions := aggregateConditions(nil, tt.active, tt.desired, 2)
+
+			ready := meta.FindStatusCondition(conditions, "Ready")
+			require.NotNil(t, ready)
+			assert.Equal(t, tt.ready, ready.Status)
+			assert.Equal(t, tt.reason, ready.Reason)
+			assert.Equal(t, int64(2), ready.ObservedGeneration)
+			configPending := meta.FindStatusCondition(conditions, "ConfigPending")
+			require.NotNil(t, configPending)
+			assert.Equal(t, tt.pending, configPending.Status)
+			errored := meta.FindStatusCondition(conditions, "Error")
+			require.NotNil(t, errored)
+			assert.Equal(t, tt.errored, errored.Status)
+		})
+	}
+}
+
+// redkey-operator#253: the Redkey of a spec change is Configuring from the moment its config exists, and the status that
+// the cluster is running is still the one of the config that runs.
+func TestAggregateStatus_SpecChangeIsNotReadyBeforeRobinStartsItsConfig(t *testing.T) {
+	s := getScheme()
+	cluster := &redisv1.Redkey{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster", Namespace: "default", Generation: 2},
+		Spec:       redisv1.RedkeySpec{Primaries: 3},
+		Status:     redisv1.RedkeyStatus{ObservedGeneration: 1, Phase: redisv1.PhaseReady},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster).WithStatusSubresource(cluster).Build()
+	r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+
+	t.Run("the config exists and is pending", func(t *testing.T) {
+		configs := []redisv1.RedkeyConfig{
+			configForGeneration(1, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "1"),
+			configForGeneration(2, redisv1.ConfigPhasePending, "", "2"),
+		}
+		require.NoError(t, r.aggregateStatus(context.TODO(), cluster.DeepCopy(), configs))
+
+		var got redisv1.Redkey
+		require.NoError(t, fakeClient.Get(context.TODO(), types.NamespacedName{Name: "test-cluster", Namespace: "default"}, &got))
+		assert.Equal(t, redisv1.PhaseConfiguring, got.Status.Phase)
+		assert.Equal(t, redisv1.ClusterStatusReady, got.Status.Status, "the cluster still runs the applied config")
+		assert.Equal(t, int64(2), got.Status.ObservedGeneration)
+		ready := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, reasonConfigNotApplied, ready.Reason)
+	})
+
+	t.Run("no config carries the generation", func(t *testing.T) {
+		configs := []redisv1.RedkeyConfig{configForGeneration(1, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "1")}
+		require.NoError(t, r.aggregateStatus(context.TODO(), cluster.DeepCopy(), configs))
+
+		var got redisv1.Redkey
+		require.NoError(t, fakeClient.Get(context.TODO(), types.NamespacedName{Name: "test-cluster", Namespace: "default"}, &got))
+		assert.Equal(t, redisv1.PhaseConfiguring, got.Status.Phase)
+		ready := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, reasonConfigNotCreated, ready.Reason)
+	})
+
+	t.Run("the config is applied", func(t *testing.T) {
+		configs := []redisv1.RedkeyConfig{configForGeneration(2, redisv1.ConfigPhaseApplied, redisv1.ClusterStatusReady, "2")}
+		require.NoError(t, r.aggregateStatus(context.TODO(), cluster.DeepCopy(), configs))
+
+		var got redisv1.Redkey
+		require.NoError(t, fakeClient.Get(context.TODO(), types.NamespacedName{Name: "test-cluster", Namespace: "default"}, &got))
+		assert.Equal(t, redisv1.PhaseReady, got.Status.Phase)
+		ready := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+		require.NotNil(t, ready)
+		assert.Equal(t, metav1.ConditionTrue, ready.Status)
+	})
 }
