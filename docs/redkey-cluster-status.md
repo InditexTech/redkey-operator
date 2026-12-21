@@ -60,7 +60,9 @@ A `Redkey` reports its state through three fields, each answering a different qu
 
 - `Status ∈ {Initializing, Configuring, ScalingUp, ScalingDown, ScalingToZero, Upgrading}` ⇒
   `Phase = Configuring`.
-- `Status = Ready` and the highest-sequence config is `Applied` ⇒ `Phase = Ready`.
+- `Status = Ready` and the config of the desired generation (the highest-sequence one) is `Applied` ⇒ `Phase = Ready`.
+  While that config is `Pending` (Robin has not started it) `Phase` is `Configuring`, although `Status` is still `Ready`:
+  `Status` is what the cluster is running, `Phase` says whether the desired spec has been applied.
 - Any config in `Error` ⇒ `Phase = Error`.
 
 **Lifecycle, not health.** `Phase`/`Status` describe the **configuration lifecycle** — whether the
@@ -152,6 +154,8 @@ Their reason tells where the value comes from:
 | `StatusAggregated` | Mirrored from the active `RedkeyConfig` (normal operation, including a scale to zero still pending, in progress or failing) |
 | `ScaledToZero` | The scale to zero has completed: `Ready=True`, `ConfigPending=False`, `Error=False`, `Progressing=True`, and every health condition `Unknown` |
 | `ScalingFromZero` | A scale-up from zero has been observed and its `RedkeyConfig` is not aggregated yet: `Ready=False`, `ConfigPending=True`, `Error=False`, `Progressing=True`, health `Unknown/Reconciling` |
+| `ConfigNotCreated` | No `RedkeyConfig` carries the desired generation yet (the Operator has not created it, or has not seen it): `Ready=False`, `ConfigPending=True` |
+| `ConfigNotApplied` | The `RedkeyConfig` that carries the desired generation exists but Robin has not started it, while the cluster still runs the one applied before: `Ready=False`, `ConfigPending=True`. `Error` keeps following the config that runs |
 
 `Ready=True` with reason `ScaledToZero` is the only reliable signal that a Redkey is intentionally
 stopped. `spec.primaries: 0` only expresses the desired state, and `ScaledToZero` is replaced by
@@ -161,6 +165,18 @@ new desired state.
 Every condition written by the Operator carries `observedGeneration`: the `metadata.generation` the
 Operator had observed when writing it. It tells which spec a condition refers to, not that this spec
 has been applied; completion is expressed by `Ready=True`.
+
+**Rollout readiness.** `Ready` and `ConfigPending` follow the `RedkeyConfig` that carries the desired generation, the
+one with the highest sequence (it records the generation it was created for in the
+`redkey.inditex.dev/cluster-generation` annotation). `Ready=True` therefore confirms the generation in
+`observedGeneration` only once that config is `Applied`, or, when zero primaries were requested, once the scale to zero
+has completed. From the moment a spec change creates its config until Robin applies it, `Ready` is `False` and
+`ConfigPending` is `True`, whether Robin has started it (`StatusAggregated`) or not (`ConfigNotApplied`). That includes the
+changes that Robin applies in place, such as the Service, the PDB or Robin's own configuration, for the seconds that Robin
+takes to pick them up (up to its reconcile interval). `kubectl wait --for=condition=Ready` after a change waits for it to
+be applied. The rest of the status (`status.status`, `substatus`, `nodes`, the health conditions and `Progressing`) keeps
+mirroring the config that Robin is running, and a successfully applied config does not imply `Healthy=True`. The `post-install`
+hook of the Helm chart waits on this condition: an installation has a single config, so it behaves as before.
 
 ### Progressing condition
 

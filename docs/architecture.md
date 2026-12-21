@@ -446,6 +446,11 @@ The Operator computes a simplified phase for `Redkey.status.phase` from the high
 | `configPhase: Applied`, `status: Error` | `Error` | `False` |
 | `configPhase: Applied`, any other status | `Configuring` | `False` |
 
+The highest-sequence config is the one that carries the desired generation. While the operator has not created it,
+or Robin has not started it, `Ready` is `False` and `ConfigPending` is `True` (reasons `ConfigNotCreated` and
+`ConfigNotApplied`) even though the cluster still runs the previous applied config; see
+[Rollout readiness](redkey-cluster-status.md#lifecycle-conditions-and-reasons).
+
 > The [health conditions](redkey-cluster-status.md#cluster-health-conditions) (`Healthy`,
 > `SlotsBalanced`, …) are aggregated onto the cluster **in addition** to the table above but do
 > **not** influence `phase`: a cluster stays `Ready` while Robin heals or rebalances an applied

@@ -221,8 +221,9 @@ func TestReconcileScaleToZero_IncompleteShutdownIsNotReportedAsCompleted(t *test
 		status      string
 		wantPhase   string
 	}{
-		// The previous Applied config remains the status baseline until Robin picks up the new one.
-		{name: "pending", configPhase: redisv1.ConfigPhasePending, wantPhase: redisv1.PhaseReady},
+		// The previous Applied config is what the cluster runs until Robin picks up the new one, but it does not make
+		// the Redkey Ready: the scale to zero has not been applied (redkey-operator#253).
+		{name: "pending", configPhase: redisv1.ConfigPhasePending, wantPhase: redisv1.PhaseConfiguring},
 		{name: "in progress", configPhase: redisv1.ConfigPhaseInProgress, status: redisv1.ClusterStatusScalingToZero, wantPhase: redisv1.PhaseConfiguring},
 		{name: "applied with error", configPhase: redisv1.ConfigPhaseApplied, status: redisv1.ClusterPhaseError, wantPhase: redisv1.PhaseError},
 	}
@@ -244,9 +245,12 @@ func TestReconcileScaleToZero_IncompleteShutdownIsNotReportedAsCompleted(t *test
 				},
 			}
 			zeroConfig := &redisv1.RedkeyConfig{
-				ObjectMeta: metav1.ObjectMeta{Name: "waiting-2", Namespace: "default", Labels: map[string]string{ClusterLabel: "waiting"}},
-				Spec:       redisv1.RedkeyConfigSpec{Sequence: 2, Primaries: 0, Ephemeral: true},
-				Status:     redisv1.RedkeyConfigStatus{ConfigPhase: tt.configPhase, Status: tt.status},
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "waiting-2", Namespace: "default", Labels: map[string]string{ClusterLabel: "waiting"},
+					Annotations: map[string]string{clusterGenerationAnnotation: "2"},
+				},
+				Spec:   redisv1.RedkeyConfigSpec{Sequence: 2, Primaries: 0, Ephemeral: true},
+				Status: redisv1.RedkeyConfigStatus{ConfigPhase: tt.configPhase, Status: tt.status},
 			}
 			fakeClient := fake.NewClientBuilder().WithScheme(s).
 				WithObjects(cluster, baseline, zeroConfig).
@@ -268,6 +272,9 @@ func TestReconcileScaleToZero_IncompleteShutdownIsNotReportedAsCompleted(t *test
 			require.NoError(t, fakeClient.Get(context.TODO(), req.NamespacedName, &updated))
 			assert.False(t, hasScaledToZeroCondition(&updated))
 			assert.Equal(t, tt.wantPhase, updated.Status.Phase)
+			ready := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
+			require.NotNil(t, ready)
+			assert.Equal(t, metav1.ConditionFalse, ready.Status, "a scale to zero that is not applied is not Ready")
 		})
 	}
 }
