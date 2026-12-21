@@ -93,7 +93,7 @@ var _ = Describe("Chaos with replicas: a change of the topology together with an
 				fx.expectRedisPods(image)
 				fx.expectStatefulSetImage(image)
 				fx.checkProbe("a change of the topology together with an upgrade", start, time.Now(),
-					framework.LimitsOperation, 0)
+					framework.LimitsScaleWithUpgrade, 0)
 				fx.finish()
 			})...)
 		}
