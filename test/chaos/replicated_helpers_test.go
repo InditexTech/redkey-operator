@@ -98,6 +98,12 @@ type replicatedFixture struct {
 	// injects hundreds, on a loaded runner); partitions and unprovenPartitions count them for its summary.
 	softPartitionCheck             bool
 	partitions, unprovenPartitions int
+	// skipVanishedVictims makes inject skip a victim that is not a running pod when its turn comes, and count it in
+	// skippedFaults. The soak needs it: an operation that runs meanwhile replaces pods on its own (an upgrade recycles
+	// the sources of its step, a scale removes pods), between the topology that the fault is planned from and the
+	// moment it is injected (redkey-operator#265). A spec that chooses its victim on purpose fails instead.
+	skipVanishedVictims bool
+	skippedFaults       int
 }
 
 // newReplicatedFixture creates the cluster, waits until it is Ready with the expected roles, writes
@@ -838,6 +844,7 @@ type injected struct {
 	restarts  int32     // restarts of the Redis container before a crash or an OOM kill
 	guarded   bool      // the pod does not start Redis again after a crash: it is recreated
 	partition *framework.PartitionHandle
+	skipped   bool // the victim was not a running pod when the fault came, so nothing was injected
 }
 
 // partitionDuration is how long a partition lasts: long enough for the rest of the cluster to fail
@@ -892,8 +899,27 @@ func (fx *replicatedFixture) inject(plan faultPlan) []injected {
 	return faults
 }
 
+// victimVanished reports whether the victim of a fault is not a running pod, in a fixture that skips those.
+func (fx *replicatedFixture) victimVanished(pod string) bool {
+	if !fx.skipVanishedVictims {
+		return false
+	}
+	serving, err := framework.PodServing(ctx, k8sClientset, fx.ns(), pod)
+	return err == nil && !serving
+}
+
+// skipFault notes a fault that was not injected because its victim is being replaced, which is a fault already.
+func (fx *replicatedFixture) skipFault(pod string, abrupt framework.AbruptKind) injected {
+	fx.skippedFaults++
+	GinkgoWriter.Printf("SOAK: %s is being replaced, %s is skipped\n", pod, abruptName(abrupt))
+	return injected{pod: pod, abrupt: abrupt, skipped: true}
+}
+
 func (fx *replicatedFixture) injectOne(pod string, abrupt framework.AbruptKind) injected {
 	GinkgoHelper()
+	if fx.victimVanished(pod) {
+		return fx.skipFault(pod, abrupt)
+	}
 	f := injected{pod: pod, abrupt: abrupt}
 	var err error
 	switch abrupt {
@@ -917,9 +943,14 @@ func (fx *replicatedFixture) injectOne(pod string, abrupt framework.AbruptKind) 
 			err = framework.OOMKillRedis(ctx, k8sClientset, fx.ns(), pod)
 		}
 	case framework.AbruptPartition:
-		f.partition = fx.partition(pod)
+		if f.partition = fx.partition(pod); f.partition == nil {
+			return fx.skipFault(pod, abrupt)
+		}
 	default:
 		f.uid, err = framework.DeletePodNamed(ctx, k8sClientset, fx.ns(), pod)
+	}
+	if err != nil && fx.victimVanished(pod) {
+		return fx.skipFault(pod, abrupt)
 	}
 	Expect(err).NotTo(HaveOccurred(), "injecting %s on %s", abruptName(abrupt), pod)
 	return f
@@ -934,11 +965,15 @@ func abruptName(kind framework.AbruptKind) string {
 
 // partition cuts a pod off from the other Redis pods and requires the rest of the cluster to notice:
 // some other node must flag it as failing while the partition lasts, which proves the fault was
-// really injected.
+// really injected. It returns nil, with nothing injected, when the pod is not part of the topology and the
+// fixture skips the victims that are being replaced (see skipVanishedVictims).
 func (fx *replicatedFixture) partition(pod string) *framework.PartitionHandle {
 	GinkgoHelper()
 	Expect(fx.partitionPossible()).To(BeTrue(), "the partition is not possible: the spec must check it first")
 	victim, ok := fx.topology().Pod(pod)
+	if !ok && fx.skipVanishedVictims {
+		return nil
+	}
 	Expect(ok).To(BeTrue(), "%s is not part of the topology", pod)
 	peers, err := framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, pod)
 	Expect(err).NotTo(HaveOccurred())
@@ -1050,6 +1085,9 @@ func (fx *replicatedFixture) otherRedisPods(except string) []string {
 func (fx *replicatedFixture) awaitFaults(faults []injected) {
 	GinkgoHelper()
 	for _, f := range faults {
+		if f.skipped {
+			continue
+		}
 		switch f.abrupt {
 		case framework.AbruptCrash, framework.AbruptOOM:
 			if f.guarded {

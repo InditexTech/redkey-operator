@@ -597,6 +597,8 @@ the soak never deletes the last valid copy of a shard: a pod is lost, the shard 
 then can another pod be lost. Faults on different shards can overlap. A round in progress always
 finishes, so the spec can run past the duration, and it fails if it injected fewer than two faults.
 
+**A victim that is being replaced is skipped (#265).** The fault is planned from the topology that was read when the cluster was ready for it, and the operation that runs meanwhile replaces pods on its own: an upgrade recycles the sources of its step and a scale removes pods. In run 50875555115 the soak chose to partition `redis-cluster-3` in the second in which the upgrade was recreating it, and the spec failed with `redis-cluster-3 is not part of the topology`. The soak checks that the victim is a running pod that is not being deleted (`framework.PodServing`) before it injects and, when the injection fails, again after it: a pod that is gone is a fault already, so it logs `SOAK: <pod> is being replaced, <fault> is skipped`, counts it (`SOAK faults skipped: N`, which the minimum of two faults does not count as injected) and goes on. The specs that choose their victim on purpose do not skip it, and fail.
+
 **A crash or an OOM kill is not repeated on the same container within ten minutes.** The kubelet restarts a
 container in place with a delay that doubles at every restart, from 10 s to 5 min, and forgets it after ten minutes
 without a crash. Crashing the same persistent pod again and again, which a random draw does (a pod that restarted in
