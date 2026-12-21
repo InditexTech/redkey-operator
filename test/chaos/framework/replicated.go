@@ -117,6 +117,20 @@ func PodUID(ctx context.Context, clientset kubernetes.Interface, namespace, name
 	return pod.UID, nil
 }
 
+// PodServing reports whether a pod is there to be hit by a fault: it exists, it is not being deleted and it is
+// running. A pod that an upgrade is recycling or a scale is removing is none of those, and a fault chosen from a
+// topology read a moment before cannot be injected on it (redkey-operator#265).
+func PodServing(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (bool, error) {
+	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return pod.DeletionTimestamp.IsZero() && pod.Status.Phase == corev1.PodRunning, nil
+}
+
 // DeletePodNamed deletes a pod with its normal grace period, as a drain or a deletion would, and
 // returns the UID it had so WaitPodReplaced can tell the replacement apart.
 func DeletePodNamed(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (types.UID, error) {
