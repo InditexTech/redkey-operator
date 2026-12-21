@@ -306,9 +306,9 @@ as those scaled to zero.
 | `redkey_operation_duration_seconds` | histogram | duration from start until the cluster settles back to Ready/Error | `operation` |
 | `redkey_operation_total` | counter | completed operations | `operation`, `result` (`success`/`error`/`superseded`) |
 | `redkey_operation_in_progress` | gauge | the operation a Redkey is running **right now** (1 while in flight; removed on settle) | `namespace`, `name`, `operation` |
-| `redkey_reconcile_stage_errors_total` | counter | reconcile failures partitioned by the stage that returned the error | `stage` (`get_cluster`/`scale_to_zero`/`scale_from_zero`/`ensure_rbac`/`ensure_robin_deployment`/`list_configs`/`create_new_config`/`aggregate_status`/`cleanup_superseded_configs`) |
+| `redkey_reconcile_stage_errors_total` | counter | reconcile failures partitioned by the stage that returned the error | `stage` (`get_cluster`/`scale_to_zero`/`scale_from_zero`/`ensure_rbac`/`ensure_robin_deployment`/`list_configs`/`create_new_config`/`aggregate_status`/`cleanup_superseded_configs`/`cap_config_history`) |
 | `redkey_config_creations_total` | counter | RedkeyConfig objects created by the operator | `reason` (`initial`/`generation_change`) |
-| `redkey_cleanup_deleted_configs_total` | counter | RedkeyConfig objects removed by cleanup once a newer config becomes Applied (not configs merely in the Superseded phase) | — |
+| `redkey_cleanup_deleted_configs_total` | counter | RedkeyConfig objects removed by cleanup once a newer config becomes Applied, and the oldest finished ones that the history cap of 10 removes (not configs merely in the Superseded phase) | — |
 | `redkey_robin_deployment_changes_total` | counter | Robin Deployment create/patch operations | `action` (`create`/`patch`) |
 | `redkey_time_to_ready_seconds` | histogram | time from the active RedkeyConfig creation until the cluster reaches Ready (observed on every transition into Ready) | — |
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1746,4 +1747,177 @@ func TestAggregateStatus_SpecChangeIsNotReadyBeforeRobinStartsItsConfig(t *testi
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
 	})
+}
+
+// historyConfigs builds configs 1..len(phases) with the given phases.
+func historyConfigs(phases ...string) []redisv1.RedkeyConfig {
+	configs := make([]redisv1.RedkeyConfig, len(phases))
+	for i, phase := range phases {
+		configs[i] = redisv1.RedkeyConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("hist-%d", i+1), Namespace: "default"},
+			Spec:       redisv1.RedkeyConfigSpec{Sequence: i + 1},
+			Status:     redisv1.RedkeyConfigStatus{ConfigPhase: phase},
+		}
+	}
+	return configs
+}
+
+func repeatPhase(phase string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = phase
+	}
+	return out
+}
+
+func sequences(configs []redisv1.RedkeyConfig) []int {
+	out := make([]int, len(configs))
+	for i := range configs {
+		out[i] = configs[i].Spec.Sequence
+	}
+	return out
+}
+
+// redkey-operator#86: the cleanup is anchored at the last Applied config, so a cluster that never reaches one, or that
+// supersedes configs after it, kept every config. The cap bounds the history, and only with what is terminal.
+func TestConfigsOverHistoryCap(t *testing.T) {
+	const (
+		applied    = redisv1.ConfigPhaseApplied
+		superseded = redisv1.ConfigPhaseSuperseded
+		inProgress = redisv1.ConfigPhaseInProgress
+		pending    = redisv1.ConfigPhasePending
+	)
+	cases := []struct {
+		name   string
+		phases []string
+		limit  int
+		want   []int // indexes, as sequence-1
+	}{
+		{"under the cap", []string{applied, superseded, inProgress}, 10, nil},
+		{"at the cap", append(repeatPhase(superseded, 9), inProgress), 10, nil},
+		{
+			"no Applied config ever: the oldest go first",
+			append(repeatPhase(superseded, 12), inProgress), 10, []int{0, 1, 2},
+		},
+		{
+			"a tail of superseded configs after the last Applied: the Applied one stays",
+			append(append([]string{applied}, repeatPhase(superseded, 11)...), inProgress), 10, []int{1, 2, 3},
+		},
+		{
+			"the last config is never deleted, whatever its phase",
+			repeatPhase(superseded, 12), 10, []int{0, 1},
+		},
+		{
+			"a config that Robin has not finished is never deleted, nor is the one in progress that is not the last",
+			append([]string{applied, inProgress}, repeatPhase(pending, 11)...), 10, nil,
+		},
+		{
+			"only the terminal ones are history when there are queued configs",
+			append([]string{superseded, superseded, inProgress}, repeatPhase(pending, 10)...), 10, []int{0, 1},
+		},
+		{
+			"an older Applied one that another Applied one followed is history",
+			append([]string{applied, applied, applied}, repeatPhase(superseded, 9)...), 10, []int{0, 1},
+		},
+		{"a config that was never initialised is not history", append(repeatPhase("", 11), superseded), 10, nil},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			got := configsOverHistoryCap(historyConfigs(tt.phases...), tt.limit)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestMaxConfigHistoryIsTen(t *testing.T) {
+	assert.Equal(t, 10, maxConfigHistory)
+}
+
+func TestCapConfigHistory_DeletesTheOldestHistoryAndKeepsTheRest(t *testing.T) {
+	s := getScheme()
+	configs := historyConfigs(append(append([]string{redisv1.ConfigPhaseApplied},
+		repeatPhase(redisv1.ConfigPhaseSuperseded, 11)...), redisv1.ConfigPhaseInProgress)...)
+	objs := make([]client.Object, 0, len(configs))
+	for i := range configs {
+		objs = append(objs, configs[i].DeepCopy())
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+	r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+	before := cleanupDeletedConfigs(t)
+
+	kept, err := r.capConfigHistory(context.TODO(), configs)
+	require.NoError(t, err)
+
+	// 13 configs, cap 10: the 3 oldest superseded ones (2, 3 and 4) go; the Applied baseline (1) and the last (13) stay.
+	assert.Equal(t, []int{1, 5, 6, 7, 8, 9, 10, 11, 12, 13}, sequences(kept))
+	var left redisv1.RedkeyConfigList
+	require.NoError(t, fakeClient.List(context.TODO(), &left))
+	assert.Len(t, left.Items, 10)
+	assert.InDelta(t, 3.0, cleanupDeletedConfigs(t)-before, 0.001,
+		"the cap deletions are counted by the cleanup metric")
+}
+
+func TestCapConfigHistory_NeverDeletesAConfigThatIsNotFinished(t *testing.T) {
+	s := getScheme()
+	configs := historyConfigs(append([]string{redisv1.ConfigPhaseApplied, redisv1.ConfigPhaseInProgress},
+		repeatPhase(redisv1.ConfigPhasePending, 12)...)...)
+	objs := make([]client.Object, 0, len(configs))
+	for i := range configs {
+		objs = append(objs, configs[i].DeepCopy())
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+	r := &RedkeyReconciler{Client: fakeClient, Scheme: s}
+	before := cleanupDeletedConfigs(t)
+
+	kept, err := r.capConfigHistory(context.TODO(), configs)
+	require.NoError(t, err)
+
+	assert.Len(t, kept, 14, "the 12 queued configs and the one in progress are the work that Robin has left")
+	assert.InDelta(t, 0.0, cleanupDeletedConfigs(t)-before, 0.001)
+}
+
+// notFoundOnDeleteClient answers a delete as a concurrent reconcile that had already done it.
+type notFoundOnDeleteClient struct {
+	client.Client
+}
+
+func (c *notFoundOnDeleteClient) Delete(_ context.Context, obj client.Object, _ ...client.DeleteOption) error {
+	return k8serrors.NewNotFound(schema.GroupResource{Group: "redkey.inditex.dev", Resource: "redkeyconfigs"}, obj.GetName())
+}
+
+func TestCapConfigHistory_ADeleteThatFindsNothingIsNotAnErrorNorCounted(t *testing.T) {
+	s := getScheme()
+	configs := historyConfigs(append(repeatPhase(redisv1.ConfigPhaseSuperseded, 11), redisv1.ConfigPhaseInProgress)...)
+	r := &RedkeyReconciler{Client: &notFoundOnDeleteClient{Client: fake.NewClientBuilder().WithScheme(s).Build()}, Scheme: s}
+	before := cleanupDeletedConfigs(t)
+
+	kept, err := r.capConfigHistory(context.TODO(), configs)
+	require.NoError(t, err)
+
+	assert.Len(t, kept, 10, "what a concurrent reconcile deleted is not in the history any more")
+	assert.InDelta(t, 0.0, cleanupDeletedConfigs(t)-before, 0.001, "and is not counted twice")
+}
+
+func TestCapConfigHistory_ADeleteErrorIsReturned(t *testing.T) {
+	s := getScheme()
+	configs := historyConfigs(append(repeatPhase(redisv1.ConfigPhaseSuperseded, 11), redisv1.ConfigPhaseInProgress)...)
+	r := &RedkeyReconciler{Client: &deleteErrClient{Client: fake.NewClientBuilder().WithScheme(s).Build()}, Scheme: s}
+
+	_, err := r.capConfigHistory(context.TODO(), configs)
+	assert.Error(t, err)
+}
+
+// cleanupDeletedConfigs returns the value of the redkey_cleanup_deleted_configs_total counter.
+func cleanupDeletedConfigs(t *testing.T) float64 {
+	t.Helper()
+	reg := prometheus.NewPedanticRegistry()
+	require.NoError(t, reg.Register(redkeyCleanupDeletedConfigs))
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() == "redkey_cleanup_deleted_configs_total" {
+			return family.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	return 0
 }

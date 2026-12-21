@@ -60,7 +60,7 @@ The Operator is a single controller that reconciles `Redkey` CRs. Its responsibi
 | **RBAC resource management** | Creates a dedicated `ServiceAccount`, `Role`, and `RoleBinding` per cluster, all owned by the `Redkey` CR for automatic garbage collection. |
 | **Sequenced config creation** | On every relevant `Redkey` spec change, increments a sequence counter and creates a new `RedkeyConfig` CR carrying the full desired cluster state. |
 | **Status aggregation** | Reads the status of the highest-sequence `RedkeyConfig` and mirrors a simplified summary to `Redkey.status`. |
-| **Config cleanup** | Deletes superseded `RedkeyConfig` CRs (those with terminal `configPhase` that are no longer the current baseline). |
+| **Config cleanup** | Deletes superseded `RedkeyConfig` CRs (those with terminal `configPhase` that are no longer the current baseline) and keeps the history of a cluster to at most 10 of them. |
 
 The Operator does **not** create or manage StatefulSets, Services, PodDisruptionBudgets, or Redis ConfigMaps. It does **not** call any HTTP API.
 
@@ -303,8 +303,9 @@ The Operator cleans up superseded configs during each reconciliation cycle:
 2. Iterates over configs sorted by sequence (ascending).
 3. Deletes contiguous configs in a terminal phase (`Applied` or `Superseded`) from the beginning of the list, stopping at the first non-terminal config.
 4. Always preserves the highest-sequence config (the current baseline or an in-progress change).
+5. Caps the history. When more than 10 configs are left, it deletes the oldest ones that are in a terminal phase (`Superseded`, or `Applied` followed by a later `Applied`) until 10 remain. The cleanup above is anchored at the last `Applied` config, so a cluster that never reaches one (a spec that Robin cannot converge, each change superseding the last), or one that supersedes configs after it, would otherwise keep every config. Never deleted: the highest-sequence config, the last `Applied` one (the baseline Robin compares each config with) and every config that Robin has not finished (`Pending`, `InProgress`). Robin applies those one after another and the `InProgress` one is not always the last: deleting it would abandon an operation half way. A cluster with more than 10 configs queued behind one that cannot complete therefore keeps all of them until it does, or until a [forced configuration](#forced-configurations) replaces it.
 
-This ensures the namespace contains at most: one `Applied` CR (current state) + zero or more `Pending`/`InProgress` CRs (queued changes).
+This ensures the namespace contains at most: one `Applied` CR (current state) + zero or more `Pending`/`InProgress` CRs (queued changes) + the recent history, up to 10 CRs in total when none is queued.
 
 ### Example: Rapid Consecutive Changes
 
