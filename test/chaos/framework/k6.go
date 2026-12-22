@@ -24,8 +24,14 @@ import (
 
 const (
 	k6StartupTimeout = 2 * time.Minute
-	k6StopTimeout    = 30 * time.Second
-	k6LogTailLines   = int64(200)
+	// k6StopTimeout is how long the stop of k6 waits for the deployment to be gone. It must be longer than
+	// k6TerminationGrace plus the removal of the objects (redkey-operator#272).
+	k6StopTimeout = 60 * time.Second
+	// k6TerminationGrace is the grace period of the k6 pod. k6 gets SIGTERM and then waits up to 30 s for the
+	// iterations in flight, which are stuck on the pods that the spec has been removing; nothing of its output is
+	// read after the stop, so it is not waited for.
+	k6TerminationGrace = int64(5)
+	k6LogTailLines     = int64(200)
 	// k6 runs with a very long duration so it keeps generating load until the
 	// test explicitly stops it by deleting the deployment.
 	k6RunDuration = "24h"
@@ -77,7 +83,8 @@ func StartK6LoadDeployment(
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyAlways,
+					RestartPolicy:                 corev1.RestartPolicyAlways,
+					TerminationGracePeriodSeconds: ptr.To(k6TerminationGrace),
 					Containers: []corev1.Container{
 						{
 							Name:  "k6",
