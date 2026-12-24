@@ -166,9 +166,14 @@ var (
 	// and a primary that is cut off keeps answering while the rest of the cluster refuses writes.
 
 	// LimitsNoReplicaPrimaryFault is for a window in which a primary of a cluster without replicas is
-	// deleted or killed without grace, alone or together with Robin or the operator.
+	// deleted or killed without grace, alone or together with Robin or the operator. The writes that fail are of
+	// two kinds. A client that blocks on the pod that is gone waits for its dial timeout, which is a gap of 5 s and
+	// 1 to 3 failed writes: 166 of 175 windows of seven 4 h soaks. A client that fails fast has every write that
+	// lands on the shard refused until the pod is back, about 3 s, which is one third of the writes of the probe
+	// (17 per second) and has no gap: 7 to 19 failed writes in the other 9 windows (#276, run 51566447511). The
+	// allowance is the worst of those, 19, with a margin of 1.5; how long the pod takes is bounded by the recovery.
 	LimitsNoReplicaPrimaryFault = ClientLimits{
-		Gap: 3, FailedBase: 2, FailedPerFault: 16, Streak: noReplicaStreak,
+		Gap: 3, FailedBase: 2, FailedPerFault: 28, Streak: noReplicaStreak,
 		Recovery: RecoveryBounds{Back: 4, Waited: 2.5, PerFault: true},
 	}
 	// LimitsNoReplicaRestartedPrimary is for a window in which the container of a primary of such a
@@ -185,7 +190,7 @@ var (
 	}
 	// LimitsNoReplicaOperation is for an operation (a scale or an upgrade) of such a cluster with faults
 	// injected while it runs. It is the allowance of the operation itself: the soak adds what the limits
-	// of each fault it injected allow (a deletion about 15 writes, a partition about 100, an OOM kill up
+	// of each fault it injected allow (a deletion or a kill about 30 writes, a partition about 100, an OOM kill up
 	// to 150), so it is not multiplied by the number of faults.
 	LimitsNoReplicaOperation = ClientLimits{
 		Gap: 3, FailedBase: 40, Streak: noReplicaStreak,

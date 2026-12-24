@@ -31,6 +31,23 @@ func TestClientLimitsAllow(t *testing.T) {
 	}
 }
 
+// A primary killed without grace in a cluster without replicas can fail fast for the few seconds that its pod takes to
+// come back: one third of the writes of the probe, with no gap. 19 failed writes were seen in such a window, above
+// the 18 that the limit allowed (#276, run 51566447511).
+func TestLimitsNoReplicaPrimaryFaultAllowsTheFastFailuresOfAKilledPrimary(t *testing.T) {
+	allow := LimitsNoReplicaPrimaryFault.Allow(1, 5*time.Second, 1)
+	for _, failed := range []int{3, 19, 30} {
+		w := e2e.WriterWindow{Acked: 259, Failed: failed, Streak: 2, Gap: 300 * time.Millisecond}
+		if v := allow.Violations(w); len(v) != 0 {
+			t.Errorf("%d failed writes with no gap must pass, got %v", failed, v)
+		}
+	}
+	w := e2e.WriterWindow{Acked: 250, Failed: 31, Streak: 2, Gap: 300 * time.Millisecond}
+	if v := allow.Violations(w); len(v) != 1 || !strings.Contains(v[0], "31 writes failed, above 30") {
+		t.Errorf("31 failed writes must exceed the allowance of 30, got %v", v)
+	}
+}
+
 func TestClientAllowanceViolations(t *testing.T) {
 	allow := ClientAllowance{Gap: 10 * time.Second, Failed: 5, Streak: 3}
 

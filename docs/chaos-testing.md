@@ -656,7 +656,7 @@ is what bounds the outage (15 s at that rate).
 
 | Window | Longest time without an acknowledged write | Writes that failed | Failed in a row |
 | ------ | ------------------------------------------ | ------------------ | --------------- |
-| A primary deleted or killed without grace, alone or with Robin or the operator | 3 node timeouts | 2, plus 16 per fault | 225 |
+| A primary deleted or killed without grace, alone or with Robin or the operator | 3 node timeouts | 2, plus 28 per fault | 225 |
 | A primary whose container crashes or is OOM-killed | 3 node timeouts | 2, plus 290 per fault | 225 |
 | A primary cut off from the cluster (a partition) | 3 node timeouts | 2, plus 200 per fault | 225 |
 | An operation (a scale or an upgrade) with faults injected while it runs | 3 node timeouts | 40, plus what the limit of each fault injected allows | 225 |
@@ -683,6 +683,14 @@ which was the limit then. The worst values seen on the development machine were:
 | A whole soak | 5.3 s | 6.9 % | 4 |
 
 The gaps come in steps of about 5 s, the timeout of the probe's writes.
+
+**The writes that fail for a primary that is deleted or killed without grace come in two kinds** (redkey-operator#276). A client that blocks on the pod that is
+gone waits for its dial timeout: a gap of 5 s and 1 to 3 failed writes, which is the 11 of the table. A client that fails fast has every write that lands on the
+shard refused until the pod is back, about 3 s, which is one third of the writes of the probe (17 per second) and has no gap. In the seven 4 h soaks of a
+persistent cluster without replicas on a hosted runner (175 windows of a primary killed without grace), 166 windows were of the first kind and 9 of the second,
+with 7, 9, 10, 11, 11, 16, 16, 17 and 19 failed writes. The 16 per fault that the limit had was calibrated on the first kind and the soak of run 51566447511
+failed on the 19, with a gap of 300 ms and the cluster back in 15.8 s: the limit is now 28 per fault, the worst seen with a margin of 1.5. How long the pod takes
+is bounded by the recovery.
 
 The cluster without replicas is not meant to be available the way one with replicas is, and this
 soak does not claim otherwise: it checks that the cluster does not get stuck, that every shard comes
