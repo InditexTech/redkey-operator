@@ -212,6 +212,16 @@ func (fx *replicatedFixture) waitRecovered(what string) {
 		if fx.ranges != nil && !fx.lossy {
 			g.Expect(t.SlotRanges()).To(Equal(fx.ranges), "the slot range of each shard must not change: %s", t)
 		}
+		// Robin rebalances the slots after it has covered those of a lost primary, and the next fault of a lossy
+		// cluster must not hit the primary that is receiving them: the slots that it was handed in the meantime are
+		// lost with it and are not in the ones that the fault was planned with (redkey-operator#278).
+		if fx.lossy {
+			counts := make([]int, 0, len(t.SlotOwners()))
+			for _, owner := range t.SlotOwners() {
+				counts = append(counts, len(framework.ExpandSlotRanges(owner.Myself.OwnedSlots())))
+			}
+			g.Expect(framework.SlotsBalanced(counts)).To(Succeed(), "a rebalance is still handing slots over: %s", t)
+		}
 	}, recoveryTimeout, recoveryPoll).Should(Succeed(), "the roles did not recover after %s", what)
 	rolesAt := time.Now()
 	rec.Mark("roles", rolesAt)
