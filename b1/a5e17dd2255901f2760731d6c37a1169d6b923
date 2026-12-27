@@ -1,0 +1,39 @@
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_3830fe3b2db39d 224
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_4dc747a6d2a31e 68
+test/chaos/framework/abrupt.go
+  s_00d6d1a4b466b8::t_f7a9a104ffd75a 442,448
+test/chaos/framework/abrupt_test.go
+  s_00d6d1a4b466b8::t_d330e1a16ddf8d 209-214
+test/chaos/framework/cluster.go
+  s_00d6d1a4b466b8::t_8ba74d6248d6cd 35-37,43,50,63
+test/chaos/framework/loss.go
+  s_00d6d1a4b466b8::t_edb509a5993fc7 54
+test/chaos/framework/loss_test.go
+  s_00d6d1a4b466b8::t_bba636fe0180f5 57-61
+test/chaos/framework/readiness.go
+  s_00d6d1a4b466b8::t_2e8bd4325c9358 21,316-326,333,379
+test/chaos/framework/readiness_test.go
+  s_00d6d1a4b466b8::t_3b4d57ff35b254 1-29
+test/e2e/framework/redisclient.go
+  s_00d6d1a4b466b8::t_9ca3b4e78117a5 10,114-116,118-119
+test/e2e/framework/redisclient_test.go
+  s_00d6d1a4b466b8::t_d91a7979f68bea 1-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "b1a5e17dd2255901f2760731d6c37a1169d6b923",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
