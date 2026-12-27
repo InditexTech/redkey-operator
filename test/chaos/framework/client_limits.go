@@ -128,6 +128,16 @@ var (
 		Gap: 1.5, FailedBase: 2, FailedPerFault: 4, Streak: 2,
 		Recovery: RecoveryBounds{Back: 13, Waited: 12, Exposure: 13},
 	}
+	// LimitsReserveDeleted is for an upgrade in which the reserve pod that is synchronizing is deleted: the limits of
+	// a replica that is deleted, with the recovery of the upgrade and a gap of a node timeout instead of half of
+	// one. The upgrade hands each shard over with a coordinated failover, in which the old primary holds its writes
+	// until the new one announces its configuration, and the node that wins it can be slow once: 3.2 s in the third
+	// of the three of run 52095747618, after 2.4 s in run 51006614300 (#279). The gap that the limit is there to
+	// catch is a whole step of the probe, 5 s.
+	LimitsReserveDeleted = ClientLimits{
+		Gap: 1, FailedBase: 4, FailedPerFault: 2, Streak: 3,
+		Recovery: RecoveryBounds{Back: 13, Waited: 12, Exposure: 13},
+	}
 	// LimitsOperation is for an operation (an upgrade or a change of the topology) with faults
 	// injected while it runs.
 	LimitsOperation = ClientLimits{

@@ -296,6 +296,7 @@ recovery with the limits of that kind of window:
 | A primary cut off from the cluster (a partition), also the one that the reserve pod of an upgrade synchronizes from | 3 node timeouts | 2, plus 36 per fault | 6 |
 | A primary whose Redis hangs (the liveness probe restarts it) | 4 node timeouts | 2, plus 12 per fault | 6 |
 | An upgrade in which an abrupt fault hits the reserve pod that is synchronizing | 1.5 node timeouts | 2, plus 4 per fault | 2 |
+| An upgrade in which the reserve pod that is synchronizing is deleted (three coordinated failovers, one of which can be slow once: 3.3 s in run 52095747618) | 1 node timeout | 4, plus 2 per fault | 3 |
 | A replica and then the primary of the same shard, before the replica is back | 4 node timeouts | 2, plus 8 per fault | 6 |
 | An upgrade or a change of the topology with no fault; the `forced` specs have a window of two operations (the undo of an upgrade that cannot start and the upgrade after it, or two upgrades in a row) and count one fault | 3 node timeouts | 8, plus 8 per fault | 6 |
 | A change of the topology and an upgrade in the same update (a scale and then a rolling upgrade, one window of two operations) | 3 node timeouts | 20, plus 8 per fault | 6 |
