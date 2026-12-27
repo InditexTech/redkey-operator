@@ -93,3 +93,22 @@ func TestClientLimitsEnvironment(t *testing.T) {
 		t.Fatal("an invalid mode or factor must fall back to the defaults")
 	}
 }
+
+// The upgrade hands each shard over with a coordinated failover, and the node that wins it can be slow once: 3.3 s in
+// the window of an upgrade with the reserve pod deleted, above the 2.5 s of a replica that is deleted (#279, run
+// 52095747618). A gap of a whole step of the probe is still a failure.
+func TestLimitsReserveDeletedAllowsOneSlowFailoverAndNotAWholeStep(t *testing.T) {
+	allow := LimitsReserveDeleted.Allow(1, 5*time.Second, 1)
+	w := e2e.WriterWindow{Acked: 2306, Failed: 1, Streak: 1, Gap: 3300 * time.Millisecond}
+	if v := allow.Violations(w); len(v) != 0 {
+		t.Errorf("a gap of 3.3 s and one failed write must pass, got %v", v)
+	}
+	w.Gap = 5100 * time.Millisecond
+	if v := allow.Violations(w); len(v) != 1 || !strings.Contains(v[0], "5.1s") {
+		t.Errorf("a gap of 5.1 s must exceed the allowance of 5 s, got %v", v)
+	}
+	slow := e2e.WriterWindow{Acked: 2306, Gap: 3300 * time.Millisecond}
+	if v := LimitsReplicaFault.Allow(1, 5*time.Second, 1).Violations(slow); len(v) == 0 {
+		t.Error("the limits of a replica that is deleted are the ones that run 52095747618 broke")
+	}
+}

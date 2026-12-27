@@ -232,7 +232,7 @@ var _ = Describe("Chaos with replicas: Rolling N+1 upgrade (3 primaries, 1 repli
 			fx.waitRecovered("the upgrade with " + what + " while it synchronized")
 			expectUpgradeNeverWentBack(recorder.Stop(), sequence)
 			fx.expectUpgradeDone()
-			limits := framework.LimitsReplicaFault.WithRecovery(framework.LimitsReserveFault.Recovery)
+			limits := framework.LimitsReserveDeleted
 			switch {
 			case primary && abrupt == framework.AbruptPartition:
 				// A partition fails the writes of a partition, which LimitsOperation does not allow for (9 to 17
