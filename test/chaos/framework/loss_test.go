@@ -55,3 +55,24 @@ func TestNodeCannotReceiveSlots(t *testing.T) {
 		t.Error("with no view at all nothing is known")
 	}
 }
+
+// The share of a primary is what Robin's health check calls balanced (2 % of the share), and a rebalance in progress is
+// not: it is the state in which the next fault of a lossy soak would hit a primary that is being handed slots
+// (redkey-operator#278, 4627 of 5461 slots in run 52095747618).
+func TestSlotsBalanced(t *testing.T) {
+	for name, tc := range map[string]struct {
+		counts []int
+		ok     bool
+	}{
+		"even split of three":             {[]int{5462, 5461, 5461}, true},
+		"within the threshold":            {[]int{5500, 5440, 5444}, true},
+		"a rebalance in progress":         {[]int{4627, 5461, 6296}, false},
+		"a primary that has no slots yet": {[]int{8192, 8192, 0}, false},
+		"even split of four":              {[]int{4096, 4096, 4096, 4096}, true},
+		"no primary":                      {nil, false},
+	} {
+		if err := SlotsBalanced(tc.counts); (err == nil) != tc.ok {
+			t.Errorf("%s: SlotsBalanced(%v) = %v, want ok=%v", name, tc.counts, err, tc.ok)
+		}
+	}
+}

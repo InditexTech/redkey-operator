@@ -5,6 +5,7 @@
 package framework
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -56,4 +57,33 @@ func NodeCannotReceiveSlots(nodeID string, views [][]e2e.ClusterNode) bool {
 		}
 	}
 	return !listed
+}
+
+// rebalanceThresholdPct is the imbalance that Robin leaves alone: it calls a cluster balanced when every primary owns
+// the share of the cluster within 2 %.
+const rebalanceThresholdPct = 2
+
+// SlotsBalanced returns an error that names the primaries whose slots are not within the threshold of Robin's
+// rebalance of the share of the cluster, which is what a rebalance in progress looks like: Robin starts one when
+// it has covered the slots of a lost primary, and the slots that it hands to the empty primary are lost with it if
+// it is lost before they are all there. counts are the slots of each primary that owns some. It is the check of
+// health.balanced in redkey-robin, so a cluster that Robin thinks balanced is one for the soak too.
+func SlotsBalanced(counts []int) error {
+	if len(counts) == 0 {
+		return fmt.Errorf("no primary owns slots")
+	}
+	share := (e2e.TotalSlots + len(counts) - 1) / len(counts)
+	maximum := share + share*rebalanceThresholdPct/100
+	minimum := share - share*rebalanceThresholdPct/100
+	var off []string
+	for i, n := range counts {
+		if n < minimum || n > maximum {
+			off = append(off, fmt.Sprintf("primary %d owns %d", i, n))
+		}
+	}
+	if len(off) > 0 {
+		return fmt.Errorf("the slots are not balanced between %d primaries (%d to %d each): %s",
+			len(counts), minimum, maximum, strings.Join(off, ", "))
+	}
+	return nil
 }
