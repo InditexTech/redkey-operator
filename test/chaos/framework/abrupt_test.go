@@ -206,6 +206,12 @@ func TestPartitionShown(t *testing.T) {
 	if got := PartitionShown(victim, [][]e2e.ClusterNode{healthyA, healthyB}, ghost); got != "" {
 		t.Errorf("a failing entry that is not a peer is not the partition, got %q", got)
 	}
+	// A node that carries nofailover is not failing (redkey-operator#282).
+	kept := view(node(peerA, "myself,master"), node(peerB, "master,nofailover"), node(victim, "slave,nofailover"))
+	keptVictim := view(node(victim, "myself,slave,nofailover"), node(peerA, "master"), node(peerB, "master,nofailover"))
+	if got := PartitionShown(victim, [][]e2e.ClusterNode{kept, healthyB}, keptVictim); got != "" {
+		t.Errorf("nofailover is not a failure flag, got %q", got)
+	}
 }
 
 func TestFailureLogged(t *testing.T) {

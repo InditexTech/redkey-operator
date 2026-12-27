@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	redkeyv1beta1 "github.com/inditextech/redkey-operator/api/v1beta1"
+	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
 )
 
 const (
@@ -312,13 +313,24 @@ func AssertTopologyStable(
 	return err
 }
 
+// anyNodeFailing reports whether any entry of a CLUSTER NODES output is flagged fail or fail?. The flags are compared
+// whole: `nofailover` is not a failure (redkey-operator#282).
+func anyNodeFailing(clusterNodes string) bool {
+	for _, n := range e2e.ParseClusterNodes(clusterNodes) {
+		if n.IsFailing() {
+			return true
+		}
+	}
+	return false
+}
+
 // clusterNodesHasFailure checks if any node is in fail state or has migrating/importing slots.
 func clusterNodesHasFailure(ctx context.Context, namespace, podName string) bool {
 	stdout, _, err := RemoteCommand(ctx, namespace, podName, "redis-cli cluster nodes")
 	if err != nil {
 		return true
 	}
-	return strings.Contains(stdout, "fail") || strings.Contains(stdout, "->") || strings.Contains(stdout, "<-")
+	return anyNodeFailing(stdout) || strings.Contains(stdout, "->") || strings.Contains(stdout, "<-")
 }
 
 // AssertAllSlotsAssigned verifies that all 16384 slots are assigned.
@@ -364,7 +376,7 @@ func AssertNoNodesInFailState(
 		if err != nil {
 			return fmt.Errorf("failed to get cluster nodes from %s: %w", pod.Name, err)
 		}
-		if strings.Contains(stdout, "fail") {
+		if anyNodeFailing(stdout) {
 			return fmt.Errorf("node in fail state detected in pod %s: %s", pod.Name, stdout)
 		}
 	}

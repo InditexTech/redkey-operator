@@ -7,6 +7,7 @@ package framework
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,9 +111,12 @@ func (n ClusterNode) IsPrimary() bool {
 	return strings.Contains(n.Flags, "master")
 }
 
-// IsFailing returns true if the node is flagged "fail" or "fail?" (PFAIL).
+// IsFailing returns true if the node is flagged "fail" or "fail?" (PFAIL). The flags are compared whole: a node that
+// carries "nofailover" (the setting that keeps a replica from taking a shard over by itself, which Robin and the
+// upgrade engine use) is not failing (redkey-operator#282).
 func (n ClusterNode) IsFailing() bool {
-	return strings.Contains(n.Flags, "fail")
+	flags := strings.Split(n.Flags, ",")
+	return slices.Contains(flags, "fail") || slices.Contains(flags, "fail?")
 }
 
 // OwnedSlots returns the node's slots and slot ranges, without the importing/migrating markers.
