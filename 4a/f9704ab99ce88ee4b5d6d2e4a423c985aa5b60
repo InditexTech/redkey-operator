@@ -1,0 +1,31 @@
+test/chaos/framework/loss.go
+  s_00d6d1a4b466b8::t_067ec094505dcf 75
+  s_00d6d1a4b466b8::t_4489a1dd88b472 61,65-74,76-89
+  s_00d6d1a4b466b8::t_9aee22b0c131d9 62-63
+  s_00d6d1a4b466b8::t_65375c823143ec 64
+  s_00d6d1a4b466b8::t_9581ff4befafcb 8
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_6fedcf163b63d1 68
+test/chaos/replicated_helpers_test.go
+  s_00d6d1a4b466b8::t_cc342eed4be35d 215-224
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_cf5677e5a21334 721-727
+test/chaos/framework/loss_test.go
+  s_00d6d1a4b466b8::t_5a003091ee43c8 58-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "4af9704ab99ce88ee4b5d6d2e4a423c985aa5b60",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
