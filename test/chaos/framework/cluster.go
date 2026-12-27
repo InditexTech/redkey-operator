@@ -32,18 +32,22 @@ save ""`
 // control data written by the specs has none, so volatile-lru evicts the load and never the control
 // keys: the specs can require every control key to survive a fault. The memory limit leaves room for
 // the copy-on-write of a full synchronization under load. enable-debug-command lets the specs hold an
-// atomic slot migration in progress (DEBUG ASM-FAILPOINT) to cut Robin off in the middle of it.
+// atomic slot migration in progress (DEBUG ASM-FAILPOINT) to cut Robin off in the middle of it. A crash
+// that the specs inject (DEBUG SEGFAULT) skips the fast memory test that Redis runs when it crashes
+// (crash-memcheck-enabled): it is diagnostic only and took 85 s in one of 33 crashes of a run (#282).
 const (
 	replicatedRedisConfig = `maxmemory 200mb
 maxmemory-policy volatile-lru
 protected-mode no
 enable-debug-command yes
+crash-memcheck-enabled no
 appendonly no
 save ""`
 	replicatedPersistentRedisConfig = `maxmemory 200mb
 maxmemory-policy volatile-lru
 protected-mode no
 enable-debug-command yes
+crash-memcheck-enabled no
 appendonly yes
 appendfsync everysec`
 	// noReplicasPersistentRedisConfig is for a persistent cluster without replicas, where the AOF is
@@ -56,6 +60,7 @@ appendfsync everysec`
 maxmemory-policy volatile-lru
 protected-mode no
 enable-debug-command yes
+crash-memcheck-enabled no
 appendonly yes
 appendfsync always`
 	// replicatedStorage is the PVC size of the persistent clusters with replicas.

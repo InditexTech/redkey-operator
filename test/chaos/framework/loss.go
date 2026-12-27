@@ -51,7 +51,7 @@ func NodeCannotReceiveSlots(nodeID string, views [][]e2e.ClusterNode) bool {
 				continue
 			}
 			listed = true
-			if strings.Contains(n.Flags, "fail") {
+			if n.IsFailing() {
 				return true
 			}
 		}

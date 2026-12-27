@@ -54,6 +54,11 @@ func TestNodeCannotReceiveSlots(t *testing.T) {
 	if NodeCannotReceiveSlots("victim", nil) {
 		t.Error("with no view at all nothing is known")
 	}
+	// A victim that carries nofailover is not failing: it can still get slots (redkey-operator#282).
+	kept := []e2e.ClusterNode{clusterNode("victim", "master,nofailover", "0-5")}
+	if NodeCannotReceiveSlots("victim", [][]e2e.ClusterNode{kept, kept}) {
+		t.Error("a node that carries nofailover is not a failing node")
+	}
 }
 
 // The share of a primary is what Robin's health check calls balanced (2 % of the share), and a rebalance in progress is

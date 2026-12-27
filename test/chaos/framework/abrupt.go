@@ -439,13 +439,13 @@ func PartitionShown(victimID string, others [][]e2e.ClusterNode, victim []e2e.Cl
 			if strings.Contains(n.Flags, "myself") {
 				peers[n.ID] = true
 			}
-			if n.ID == victimID && strings.Contains(n.Flags, "fail") {
+			if n.ID == victimID && n.IsFailing() {
 				return PartitionFlaggedByPeer
 			}
 		}
 	}
 	for _, n := range victim {
-		if peers[n.ID] && strings.Contains(n.Flags, "fail") {
+		if peers[n.ID] && n.IsFailing() {
 			return PartitionFlaggedByVictim
 		}
 	}
