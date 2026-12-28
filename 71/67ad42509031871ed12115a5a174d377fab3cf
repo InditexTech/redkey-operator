@@ -1,0 +1,45 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_7cb16c82f81492 93
+test/e2e/helm_deploy_test.go
+  s_00d6d1a4b466b8::t_fd648ee6407617 63-76
+api/v1beta1/redkey_types.go
+  s_00d6d1a4b466b8::t_f503dd9eac9448 22,50
+charts/redkey-operator/crds/redkeys-crd.yaml
+  s_00d6d1a4b466b8::t_80dcdde991b6cc 9390-9392,17890-17894
+charts/redkey/templates/_helpers.tpl
+  s_00d6d1a4b466b8::t_b1a1f6a67bace1 14-23
+charts/redkey/templates/redkey.yaml
+  s_00d6d1a4b466b8::t_b21da956fc7a7a 4
+charts/redkey/tests/min_primaries_test.yaml
+  s_00d6d1a4b466b8::t_060f38e8c701d3 1-48
+charts/redkey/values.yaml
+  s_00d6d1a4b466b8::t_63290490acc95f 11
+config/crd/bases/redkey.inditex.dev_redkeys.yaml
+  s_00d6d1a4b466b8::t_40871c4ca0dd6e 9388-9390,17888-17892
+docs/operator-guide/primary-replica-cluster.md
+  s_00d6d1a4b466b8::t_fbf9cc70412fec 13,25-34
+docs/operator-guide/scaling.md
+  s_00d6d1a4b466b8::t_daa4f997e3369a 48-51
+test/e2e/scaling_test.go
+  s_00d6d1a4b466b8::t_b1637e41f904e7 363-364,367-368,370,375-376,383,386,388,392
+test/e2e/upgrade_swapped_roles_test.go
+  s_00d6d1a4b466b8::t_7c59e7a6a75976 168-174
+test/integration/min_primaries_test.go
+  s_00d6d1a4b466b8::t_e8df15dc77ff7d 1-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "7167ad42509031871ed12115a5a174d377fab3cf",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
