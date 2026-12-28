@@ -9385,8 +9385,9 @@ spec:
                 type: boolean
               replicasPerPrimary:
                 default: 0
-                description: ReplicasPerPrimary specifies how many replicas should
-                  be attached to each Redis Primary node.
+                description: |-
+                  ReplicasPerPrimary specifies how many replicas should be attached to each Redis Primary node.
+                  A cluster with replicas needs at least 3 primaries (or 0, scaled to zero).
                 format: int32
                 type: integer
               resources:
@@ -17884,6 +17885,11 @@ spec:
             - message: Standalone mode does not allow replicas (replicasPerPrimary
                 must be 0)
               rule: self.mode != 'standalone' || self.replicasPerPrimary == 0
+            - message: 'A cluster with replicas needs at least 3 primaries (0 to scale
+                to zero): Redis needs a majority of primaries to replace one that
+                is lost'
+              rule: self.mode == 'standalone' || self.replicasPerPrimary == 0 || self.primaries
+                == 0 || self.primaries >= 3
           status:
             description: |-
               RedkeyStatus defines the observed state of Redkey.

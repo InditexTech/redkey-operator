@@ -19,6 +19,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="self.mode == oldSelf.mode", message="Changing the mode field is not allowed"
 // +kubebuilder:validation:XValidation:rule="self.mode != 'standalone' || self.primaries <= 1", message="Standalone mode allows at most 1 primary (0 to scale to zero)"
 // +kubebuilder:validation:XValidation:rule="self.mode != 'standalone' || self.replicasPerPrimary == 0", message="Standalone mode does not allow replicas (replicasPerPrimary must be 0)"
+// +kubebuilder:validation:XValidation:rule="self.mode == 'standalone' || self.replicasPerPrimary == 0 || self.primaries == 0 || self.primaries >= 3", message="A cluster with replicas needs at least 3 primaries (0 to scale to zero): Redis needs a majority of primaries to replace one that is lost"
 type RedkeySpec struct {
 	// +optional
 	// RedisAuth
@@ -46,6 +47,7 @@ type RedkeySpec struct {
 	// +kubebuilder:default=0
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Number of replicas per Primary Node"
 	// ReplicasPerPrimary specifies how many replicas should be attached to each Redis Primary node.
+	// A cluster with replicas needs at least 3 primaries (or 0, scaled to zero).
 	ReplicasPerPrimary int32 `json:"replicasPerPrimary"`
 
 	// +optional

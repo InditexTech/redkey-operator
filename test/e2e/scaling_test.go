@@ -360,36 +360,36 @@ var _ = Describe("Cluster Scaling", Ordered, Label("scaling"), func() {
 				_ = framework.DeleteRedkey(ctx, k8sClient, clusterName, clusterNs)
 			})
 
-			It("creates a 3-primary/1-replica cluster and inserts data", func() {
-				createReplicatedCluster(ctx, clusterName, clusterNs, false, 1)
+			It("creates a 4-primary/1-replica cluster and inserts data", func() {
+				createReplicatedClusterOf(ctx, clusterName, clusterNs, false, 4, 1)
 			})
 
-			It("fails over the shards whose replicas sit on ordinals 4 and 5", func() {
-				t := shardTopology(ctx, clusterName, clusterNs, 3, 1)
+			It("fails over the shards whose replicas sit on ordinals 6 and 7", func() {
+				t := shardTopology(ctx, clusterName, clusterNs, 4, 1)
 				for _, s := range t.Pods {
-					if s.Ordinal >= 4 && s.Myself.IsReplica() {
+					if s.Ordinal >= 6 && s.Myself.IsReplica() {
 						failoverReplica(clusterNs, s.Pod)
 					}
 				}
 				waitForHealthy(ctx, clusterName, clusterNs)
-				t = shardTopology(ctx, clusterName, clusterNs, 3, 1)
-				for _, ordinal := range []int{4, 5} {
+				t = shardTopology(ctx, clusterName, clusterNs, 4, 1)
+				for _, ordinal := range []int{6, 7} {
 					pod, ok := t.Pod(fmt.Sprintf("%s-%d", clusterName, ordinal))
 					Expect(ok).To(BeTrue())
 					Expect(pod.IsSlotOwner()).To(BeTrue(), "%s should serve slots: %s", pod.Pod, t)
 				}
 			})
 
-			It("scales down 3→2 primaries without failing a slot owner and preserving data", func() {
+			It("scales down 4→3 primaries without failing a slot owner and preserving data", func() {
 				probe := framework.StartFailProbe(k8sClient, clusterNs, clusterName, time.Second)
 				updateClusterTopology(ctx, key(), func(c *redkeyv1beta1.Redkey) {
-					c.Spec.Primaries = 2
+					c.Spec.Primaries = 3
 				})
-				waitForScaledCluster(ctx, clusterName, clusterNs, 4)
+				waitForScaledCluster(ctx, clusterName, clusterNs, 6)
 				events := probe.Stop()
 
 				Expect(missingUpgradeKeys(ctx, clusterName, clusterNs)).To(BeEmpty())
-				expectRoleTopology(ctx, clusterName, clusterNs, 2, 1, nil)
+				expectRoleTopology(ctx, clusterName, clusterNs, 3, 1, nil)
 				Expect(events).To(BeEmpty(), "no slot owner may go down during a planned scale-down: %s",
 					framework.SummarizeFailEvents(events))
 			})

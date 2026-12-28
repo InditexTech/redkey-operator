@@ -60,6 +60,20 @@ var _ = Describe("Helm Deployment", Ordered, Label("helm"), func() {
 		framework.CollectDebugInfoOnFailure(k8sClient, clusterNs)
 	})
 
+	It("should refuse to render a cluster with replicas and fewer than 3 primaries", func() {
+		projectDir, err := utils.GetProjectDir()
+		Expect(err).NotTo(HaveOccurred())
+
+		// The chart fails before it sends anything: the API server would reject the Redkey too, with another message.
+		err = framework.HelmInstall("e2e-helm-min-primaries", filepath.Join(projectDir, "charts", "redkey"), clusterNs,
+			map[string]string{"primaries": "2", "replicasPerPrimary": "1"})
+		Expect(err).To(MatchError(ContainSubstring("primaries is 2 and replicasPerPrimary is 1")))
+
+		redkeys := &redkeyv1beta1.RedkeyList{}
+		Expect(k8sClient.List(ctx, redkeys, client.InNamespace(clusterNs))).To(Succeed())
+		Expect(redkeys.Items).To(BeEmpty())
+	})
+
 	It("should deploy a cluster using the redkey Helm chart and reach Ready", func() {
 		projectDir, err := utils.GetProjectDir()
 		Expect(err).NotTo(HaveOccurred())

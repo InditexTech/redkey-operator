@@ -8,6 +8,7 @@ nameOverride: ""
 # Standalone is immutable and limited to a single primary with no replicas.
 mode: cluster
 
+# With replicas (replicasPerPrimary > 0) the cluster needs at least 3 primaries, or 0 to scale it to zero.
 primaries: 3
 replicasPerPrimary: 0
 ephemeral: true
