@@ -719,13 +719,16 @@ product is expected to do here is different, and the spec follows it:
   are read from every survivor and not from one, because a rebalance or a scale may hand it slots as it
   is lost: the node that handed them over knows at once and the others learn it by gossip. A key gone
   from any other slot fails the spec (`keys of a shard that
-  was not hit were lost`), and a scale or an upgrade that no fault hits may lose none. The recovery of a window
-  in a cluster that loses its data also waits until the slots are balanced (every primary owns the share of the
+  was not hit were lost`), and a scale or an upgrade that no fault hits may lose none. After the recovery of a window
+  in a cluster that loses its data, the spec also waits until the slots are balanced (every primary owns the share of the
   cluster within the 2 % that Robin's health check tolerates, `framework.SlotsBalanced`): Robin rebalances after it has
   covered the slots of a lost primary, and a fault planned while it does hits a primary that is being handed slots,
   which are lost with it and were not in the ones that the fault was planned with, nor in the views of the
   survivors when the pod that Robin restarts forgets the victim first (redkey-operator#278: 17 control keys in run
-  52095747618). The spec logs
+  52095747618). That wait is **not part of the recovery**: it comes after `RECOVERY` is logged and its bounds are
+  taken, and has its own line, `BALANCE <window>: balanced <t> after the recovery`, because the cluster is usable while
+  the rebalance runs and the bounds were calibrated without it (redkey-operator#283: it made a `Robin and a primary`
+  window take 40.7 s against a bound of 40 s). The spec logs
   which were lost (`LOST after <window>: N of 300 control keys, all in the slots of a lost primary`) and
   writes them again so that every window starts with all of them; otherwise, after a few faults, no key
   would be left to check.
