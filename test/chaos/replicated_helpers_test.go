@@ -212,16 +212,6 @@ func (fx *replicatedFixture) waitRecovered(what string) {
 		if fx.ranges != nil && !fx.lossy {
 			g.Expect(t.SlotRanges()).To(Equal(fx.ranges), "the slot range of each shard must not change: %s", t)
 		}
-		// Robin rebalances the slots after it has covered those of a lost primary, and the next fault of a lossy
-		// cluster must not hit the primary that is receiving them: the slots that it was handed in the meantime are
-		// lost with it and are not in the ones that the fault was planned with (redkey-operator#278).
-		if fx.lossy {
-			counts := make([]int, 0, len(t.SlotOwners()))
-			for _, owner := range t.SlotOwners() {
-				counts = append(counts, len(framework.ExpandSlotRanges(owner.Myself.OwnedSlots())))
-			}
-			g.Expect(framework.SlotsBalanced(counts)).To(Succeed(), "a rebalance is still handing slots over: %s", t)
-		}
 	}, recoveryTimeout, recoveryPoll).Should(Succeed(), "the roles did not recover after %s", what)
 	rolesAt := time.Now()
 	rec.Mark("roles", rolesAt)
@@ -237,6 +227,30 @@ func (fx *replicatedFixture) waitRecovered(what string) {
 	fx.expectControlPlane("the recovery from " + what)
 	rec.Mark("control plane", time.Now())
 	fx.logRecovery(what, began, rolesAt, rec)
+	fx.waitBalanced(what)
+}
+
+// waitBalanced waits, in a cluster that loses its data, until every primary owns its share of the slots, and logs how
+// long it took after the recovery (BALANCE). Robin rebalances after it has covered the slots of a lost primary, and the
+// next fault must not hit the primary that is receiving them: the slots that it was handed in the meantime are lost
+// with it and are not in the ones that the fault was planned with (redkey-operator#278). It is not part of the
+// recovery, which is bounded and logged before it: the cluster is usable while the rebalance runs, and the bounds were
+// calibrated without it (redkey-operator#283).
+func (fx *replicatedFixture) waitBalanced(what string) {
+	if !fx.lossy {
+		return
+	}
+	began := time.Now()
+	Eventually(func(g Gomega) {
+		t, err := e2e.GetTopology(ctx, k8sClient, fx.ns(), clusterName)
+		g.Expect(err).NotTo(HaveOccurred())
+		counts := make([]int, 0, len(t.SlotOwners()))
+		for _, owner := range t.SlotOwners() {
+			counts = append(counts, len(framework.ExpandSlotRanges(owner.Myself.OwnedSlots())))
+		}
+		g.Expect(framework.SlotsBalanced(counts)).To(Succeed(), "a rebalance is still handing slots over: %s", t)
+	}, recoveryTimeout, recoveryPoll).Should(Succeed(), "the slots were not balanced after %s", what)
+	GinkgoWriter.Printf("BALANCE %s: balanced %s after the recovery\n", what, framework.RoundDuration(time.Since(began)))
 }
 
 // markFault records the time of a fault that is about to be injected, if it is the first of the window in
