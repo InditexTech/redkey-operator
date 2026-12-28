@@ -45,6 +45,10 @@ expected.
 > **Note:** `kubectl scale` only changes the number of primaries. To modify
 > `replicasPerPrimary` you must edit the resource spec directly.
 
+> **Note:** A cluster with replicas needs at least 3 primaries, so scaling it to 1 or 2 is
+> rejected (0 is accepted). An HPA on such a cluster needs `minReplicas: 3`. See
+> [Primary-Replica Clusters](primary-replica-cluster.md).
+
 The **total node count** is always:
 
 ```text

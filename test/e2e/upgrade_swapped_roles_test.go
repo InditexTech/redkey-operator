@@ -165,7 +165,13 @@ func expectRoleTopology(
 func createReplicatedCluster(
 	ctx context.Context, clusterName, namespace string, persistent bool, replicasPerPrimary int,
 ) {
-	const primaries = 3
+	createReplicatedClusterOf(ctx, clusterName, namespace, persistent, 3, replicasPerPrimary)
+}
+
+// createReplicatedClusterOf is createReplicatedCluster with the given number of primaries.
+func createReplicatedClusterOf(
+	ctx context.Context, clusterName, namespace string, persistent bool, primaries, replicasPerPrimary int,
+) {
 	opts := framework.DefaultClusterOptions(clusterName, namespace)
 	if persistent {
 		opts = opts.WithPVC("100Mi").WithPersistence()

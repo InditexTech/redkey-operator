@@ -10,7 +10,7 @@ Starting with the release 0.2.34, Redkey Operator supports primary-replica archi
 
 Clusters with primary-replica architecture can be created by adding `replicasPerPrimary` specification and setting to an integer value inside the `spec` definition of a Redkey Cluster object. Redkey Operator will create replica nodes matching the count of `replicasPerPrimary` definition for each primary nodes.
 
-The minimum configuration for the correct operation of this function is:
+The minimum configuration for the correct operation of this function is 3 primaries:
 
 ```yaml
 apiVersion: redkey.inditex.dev/v1beta1
@@ -21,6 +21,16 @@ spec:
   primaries: 3
   replicasPerPrimary: 1
 ```
+
+The CRD enforces it: a `Redkey` in cluster mode with `replicasPerPrimary` above 0 and 1 or 2 primaries is rejected, when it is created and when it is changed. Redis replaces a lost primary with its replica only if a majority of the primaries votes for it, and the lost one counts for the majority:
+
+| Primaries | Majority | One primary is lost |
+| ---: | ---: | :--- |
+| 1 | 1 | Nobody is left to vote |
+| 2 | 2 | One vote is left: the replica is not promoted and the cluster stays in `fail` |
+| 3 | 2 | The replica is promoted |
+
+`primaries: 0` is accepted (the cluster is scaled to zero), and so are 1 or 2 primaries without replicas. To go below 3 primaries, remove the replicas in the same change.
 
 The `primaries` definition is the total number of Redis primary nodes in the cluster. The `replicasPerPrimary` definition is the number of slaves for each primary node. The total number of Redis nodes in the cluster will be: `primaries` x `replicasPerPrimary`.
 

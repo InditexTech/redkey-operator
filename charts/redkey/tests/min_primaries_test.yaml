@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL S.A. (INDITEX S.A.)
+# SPDX-License-Identifier: Apache-2.0
+
+suite: Minimum of primaries of a cluster with replicas
+templates:
+  - redkey.yaml
+tests:
+  - it: rejects 1 primary with replicas
+    set:
+      primaries: 1
+      replicasPerPrimary: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: primaries is 1 and replicasPerPrimary is 1.*at least 3 primaries
+  - it: rejects 2 primaries with replicas
+    set:
+      primaries: 2
+      replicasPerPrimary: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: primaries is 2 and replicasPerPrimary is 2.*at least 3 primaries
+  - it: renders 3 primaries with replicas
+    set:
+      primaries: 3
+      replicasPerPrimary: 1
+    asserts:
+      - equal:
+          path: spec.primaries
+          value: 3
+      - equal:
+          path: spec.replicasPerPrimary
+          value: 1
+  - it: renders a cluster with replicas scaled to zero
+    set:
+      primaries: 0
+      replicasPerPrimary: 1
+    asserts:
+      - equal:
+          path: spec.primaries
+          value: 0
+  - it: renders 2 primaries without replicas
+    set:
+      primaries: 2
+      replicasPerPrimary: 0
+    asserts:
+      - equal:
+          path: spec.primaries
+          value: 2
