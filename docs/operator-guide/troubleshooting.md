@@ -194,6 +194,65 @@ level=WARN msg="The forced configuration cannot replace the one that is in progr
 In that case fix the cause as described in [An upgrade is stuck on a partition](#an-upgrade-is-stuck-on-a-partition). The
 table of [An upgrade that cannot start](upgrade.md#an-upgrade-that-cannot-start) lists what is replaced and what waits.
 
+### A node drain waits: the Redis pods are not Ready
+
+With `spec.availability.readiness: clusterAware`, a Redis pod is `Ready` only while the whole cluster is safe:
+`CLUSTER INFO` is ok with every slot assigned, every primary with slots has its `replicasPerPrimary` replicas connected,
+and the pod itself is synced. While a shard is degraded, **every** pod of the cluster is not `Ready`, so the
+PodDisruptionBudget does not let any of them be evicted and a drain waits. That is the expected behavior: the pods are
+`Ready` again when the redundancy is back.
+
+The events of a pod say which condition fails:
+
+```console
+$ kubectl describe pod <pod> | grep "Readiness probe failed"
+```
+
+A message such as `the primary <id> has 0 connected replicas, it needs 1` points at the shard to look at. A drain that
+waits for long usually means that a pod cannot be scheduled (no node with room, a node affinity or a topology
+constraint) or that Robin cannot repair the cluster: check the pending pods and the logs of Robin.
+
+If every Redis pod is running and its Redis answers, you can let the drain go on by switching to `tcp`, with which a pod
+is `Ready` while its Redis answers:
+
+```console
+$ kubectl patch redkey <name> --type=merge -p '{"spec":{"availability":{"readiness":"tcp"}}}'
+```
+
+It restarts no pod and takes about a minute and a half to reach the pods. Evicting a pod of a degraded shard can lose the
+service of that shard, and its data in an ephemeral cluster. Set `clusterAware` back once the drain is over. Editing the
+ConfigMap `<name>-availability` by hand does not work: Robin restores it. It does not help while a pod is missing, for
+example `Pending`: the budget allows one unavailable pod and that one is it.
+
+#### If an operation is in progress
+
+Robin applies configurations in order, so the change of `readiness` waits until the operation in progress finishes.
+
+- **An upgrade stuck adding its extra pods** (for example, no node has room for them): force the configuration that
+  switches to `tcp`, as [above](#an-upgrade-does-not-start-upgrading-for-ever). Robin undoes the upgrade, applies `tcp`
+  and starts the upgrade again.
+
+  ```console
+  $ kubectl annotate redkey <name> redkey.inditex.dev/config-force-apply=true
+  $ kubectl patch redkey <name> --type=merge -p '{"spec":{"availability":{"readiness":"tcp"}}}'
+  ```
+
+- **Any other operation** (an upgrade that has moved data, a scale): the annotation does not help. Delete the
+  PodDisruptionBudget to let the drain go on:
+
+  ```console
+  $ kubectl delete pdb <name>-pdb
+  ```
+
+  The cluster has no protection from evictions until it is back, and **Robin does not recreate it by itself**. Once the
+  drain and the operation are over, turn it off and on again, and check it with `kubectl get pdb <name>-pdb`. With Helm,
+  a `helm upgrade` without changes does not recreate it.
+
+  ```console
+  $ kubectl patch redkey <name> --type=merge -p '{"spec":{"pdb":{"enabled":false}}}'
+  $ kubectl patch redkey <name> --type=merge -p '{"spec":{"pdb":{"enabled":true}}}'
+  ```
+
 ## Cluster manager commands
 
 Below are a list of commands and code snippets for inspecting and repairing the cluster. Most commands use kubectl combined with the Redkey cluster manager tool. This tool is invoked with

@@ -386,6 +386,7 @@ K6_IMG ?= localhost:$(REGISTRY_PORT)/redkey-k6:dev
 # CHAOS_TIMEOUT: bounds the whole Ginkgo run, as a Go duration (default 180m in one process, 120m in parallel).
 #   Raise it when the soak runs for hours.
 # CHAOS_BIGDATA_MIB: MiB of data per primary of the specs labelled bigdata (default 256), which run with LABEL=bigdata.
+# CHAOS_AVAILABILITY: "on" creates the clusters with replicas with the availability settings (default off).
 CHAOS_ITERATIONS ?=
 CHAOS_SOAK_DURATION ?=
 CHAOS_SEED ?=
@@ -397,6 +398,7 @@ CHAOS_CLIENT_LIMITS ?=
 CHAOS_CLIENT_LIMITS_FACTOR ?=
 CHAOS_TIMEOUT ?=
 CHAOS_BIGDATA_MIB ?=
+CHAOS_AVAILABILITY ?=
 
 # CHAOS_LABEL_FILTER is the Ginkgo label filter of make test-chaos. Every spec carries the label chaos (the suite
 # has it), and the bigdata ones are opt in: they hold hundreds of MiB per primary and are left out unless LABEL
@@ -416,6 +418,7 @@ CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS),CHAOS_CLIENT_LIMITS=$(CHAOS_CLIENT_LIMI
 CHAOS_ENV += $(if $(CHAOS_CLIENT_LIMITS_FACTOR),CHAOS_CLIENT_LIMITS_FACTOR=$(CHAOS_CLIENT_LIMITS_FACTOR),)
 CHAOS_ENV += $(if $(CHAOS_BIGDATA_MIB),CHAOS_BIGDATA_MIB=$(CHAOS_BIGDATA_MIB),)
 CHAOS_ENV += $(if $(CHAOS_ARTIFACTS_DIR),CHAOS_ARTIFACTS_DIR=$(CHAOS_ARTIFACTS_DIR),)
+CHAOS_ENV += $(if $(CHAOS_AVAILABILITY),CHAOS_AVAILABILITY=$(CHAOS_AVAILABILITY),)
 
 .PHONY: k6-build
 k6-build: ## Build the k6 load-generator image used by chaos tests.

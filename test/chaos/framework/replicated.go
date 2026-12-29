@@ -176,8 +176,9 @@ func HoldPodTerminating(
 	return uid, release, nil
 }
 
-// WaitPodReplaced waits until a pod with the given name exists with a UID other than old and is
-// Running and Ready: the StatefulSet recreated it and Kubernetes considers it ready.
+// WaitPodReplaced waits until a pod with the given name exists with a UID other than old and its Redis answers: the
+// StatefulSet recreated it. It does not wait for Ready: with spec.availability.readiness no pod is Ready while a shard
+// is degraded, which specs keep it on purpose.
 func WaitPodReplaced(
 	ctx context.Context, clientset kubernetes.Interface, namespace, name string, old types.UID, timeout time.Duration,
 ) error {
@@ -186,12 +187,52 @@ func WaitPodReplaced(
 		if err != nil {
 			return false, nil
 		}
-		return pod.UID != old && pod.DeletionTimestamp == nil && e2e.IsPodReady(pod), nil
+		return pod.UID != old && pod.DeletionTimestamp == nil && redisAnswers(ctx, namespace, name), nil
 	})
 	if err != nil {
-		return fmt.Errorf("pod %s was not replaced by a Ready pod (old UID %s): %w", name, old, err)
+		return fmt.Errorf("pod %s was not replaced by a pod whose Redis answers (old UID %s): %w", name, old, err)
 	}
 	return nil
+}
+
+// WaitPodReady waits until Kubernetes considers a pod Ready.
+func WaitPodReady(
+	ctx context.Context, clientset kubernetes.Interface, namespace, name string, timeout time.Duration,
+) error {
+	err := wait.PollUntilContextTimeout(ctx, time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+		pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return false, nil
+		}
+		return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}), nil
+	})
+	if err != nil {
+		return fmt.Errorf("pod %s did not become Ready: %w", name, err)
+	}
+	return nil
+}
+
+// ReplicaSynced returns an error unless the Redis of the pod is a replica with its link up and no sync in progress.
+func ReplicaSynced(ctx context.Context, namespace, pod string) error {
+	stdout, _, err := e2e.ExecInPodContext(ctx, namespace, pod, "", "redis-cli info replication")
+	if err != nil {
+		return fmt.Errorf("reading the replication of pod %s: %w", pod, err)
+	}
+	for _, want := range []string{"role:slave", "master_link_status:up", "master_sync_in_progress:0"} {
+		if !strings.Contains(stdout, want) {
+			return fmt.Errorf("pod %s is not a synced replica: missing %s", pod, want)
+		}
+	}
+	return nil
+}
+
+func redisAnswers(ctx context.Context, namespace, pod string) bool {
+	execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stdout, _, err := e2e.ExecInPodContext(execCtx, namespace, pod, "", "redis-cli ping")
+	return err == nil && strings.TrimSpace(stdout) == "PONG"
 }
 
 // PVCUID returns the UID of the PersistentVolumeClaim the StatefulSet created for a pod.
@@ -210,11 +251,6 @@ func PodNode(ctx context.Context, clientset kubernetes.Interface, namespace, nam
 		return "", err
 	}
 	return pod.Spec.NodeName, nil
-}
-
-// IsPodReady reports whether the pod is Running and Ready.
-func IsPodReady(pod *corev1.Pod) bool {
-	return e2e.IsPodReady(pod)
 }
 
 // MigrationTask is an atomic slot migration task as reported by CLUSTER MIGRATION STATUS ALL.
@@ -305,7 +341,7 @@ func MigrationTasks(
 	var tasks []MigrationTask
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if pod.DeletionTimestamp != nil || !e2e.IsPodReady(pod) {
+		if pod.DeletionTimestamp != nil {
 			continue
 		}
 		execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

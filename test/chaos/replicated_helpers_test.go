@@ -562,7 +562,7 @@ func (fx *replicatedFixture) stallMigrations(stall bool) {
 	By(fmt.Sprintf("setting the atomic slot migration stall to %t on %d pods", stall, len(pods.Items)))
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if pod.DeletionTimestamp != nil || !framework.IsPodReady(pod) {
+		if pod.DeletionTimestamp != nil {
 			continue
 		}
 		execCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

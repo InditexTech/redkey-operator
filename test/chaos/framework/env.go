@@ -62,7 +62,15 @@ const (
 	// EnvBigdataMiB sets the data that each primary holds in the specs of the bigdata variant, in MiB
 	// (DefaultBigdataMiB when unset). The recovery timeouts grow with it (see BigdataTimeoutFactor).
 	EnvBigdataMiB = "CHAOS_BIGDATA_MIB"
+	// EnvAvailability set to "on" creates every cluster with replicas with the availability settings (see
+	// ClusterOptions.WithAvailability). Off by default.
+	EnvAvailability = "CHAOS_AVAILABILITY"
 )
+
+// AvailabilityEnabled reports whether the clusters with replicas run with the availability settings.
+func AvailabilityEnabled() bool {
+	return strings.EqualFold(os.Getenv(EnvAvailability), "on")
+}
 
 // Default images and tunables.
 const (

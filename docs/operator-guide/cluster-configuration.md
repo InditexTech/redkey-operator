@@ -168,6 +168,28 @@ The operator carries the field to the `RedkeyConfig`, and Robin builds the pod t
 
 Upgrade the CRDs (with server-side apply) first, then the operator, then Robin, and then the chart. A CRD without the field **prunes it silently**, and a Robin that does not know it ignores it: the cluster behaves as if it were unset.
 
+### How a change of `readiness` is applied
+
+```text
+Redkey (spec.availability.readiness)
+   │
+   ▼
+Operator ── creates a RedkeyConfig with a copy of the spec
+   ▼
+Robin ───── applies it in its next cycle (30 s by default), after any operation in progress
+   │
+   ├─ clusterAware <-> tcp
+   │     Robin updates the ConfigMap <name>-availability
+   │     The kubelet propagates it to the pods (about a minute and a half)
+   │     The readiness probe uses the new mode: no pod is restarted
+   │
+   └─ unset <-> clusterAware or tcp
+         The probe is added to or removed from the pod template
+         Rolling upgrade: the pods are recreated
+```
+
+Without replicas the field is ignored and nothing is restarted. A drain that waits because the pods are not `Ready` is covered in [troubleshooting](troubleshooting.md#a-node-drain-waits-the-redis-pods-are-not-ready).
+
 ### PodDisruptionBudget
 
 With `spec.pdb.enabled: true` and more than one primary, Robin creates a PodDisruptionBudget for the Redis pods with `pdbSizeAvailable` or `pdbSizeUnavailable`. With replicas and none of them set, it allows one pod at a time (`maxUnavailable: 1`). Without replicas and none of them set, the budget has no size, which **blocks every eviction**: set one of them.
