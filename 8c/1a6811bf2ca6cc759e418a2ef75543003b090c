@@ -1,0 +1,45 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_8859e525f2299b 14
+api/v1beta1/redkeyconfig_types.go
+  s_00d6d1a4b466b8::t_3b41e0df69a101 216-220
+docs/operator-guide/cluster-configuration.md
+  s_00d6d1a4b466b8::t_e23cbb3cd381ad 151-170
+  s_00d6d1a4b466b8::t_b29237c249ff7e 143
+  s_00d6d1a4b466b8::t_30dbc45aad11eb 171-183
+internal/controller/redkey_config_test.go
+  s_00d6d1a4b466b8::t_5ba821c022dd3a 68-70
+  s_00d6d1a4b466b8::t_4552256426313a 109
+internal/controller/redkey_config.go
+  s_00d6d1a4b466b8::t_dbbbb4eace8af8 130
+api/v1beta1/redkey_types.go
+  s_00d6d1a4b466b8::t_e819c4d9b4e73c 123,399-420
+  s_00d6d1a4b466b8::t_6a765e73c8cce0 124-127
+test/integration/availability_test.go
+  s_00d6d1a4b466b8::t_093151c93ec40d 1-56
+api/v1beta1/zz_generated.deepcopy.go
+  s_00d6d1a4b466b8::t_eb7fd5179484c6 18-32,447-451,622-626
+charts/redkey-operator/crds/redkeyconfigs-crd.yaml
+  s_00d6d1a4b466b8::t_0b624db3df5269 91-108
+charts/redkey-operator/crds/redkeys-crd.yaml
+  s_00d6d1a4b466b8::t_7c5cfe547dd825 127-144
+config/crd/bases/redkey.inditex.dev_redkeyconfigs.yaml
+  s_00d6d1a4b466b8::t_2e8a15ab3c4473 89-106
+config/crd/bases/redkey.inditex.dev_redkeys.yaml
+  s_00d6d1a4b466b8::t_3ebc8ba0e923c1 125-142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "8c1a6811bf2ca6cc759e418a2ef75543003b090c",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
