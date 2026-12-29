@@ -65,8 +65,9 @@ func TestRedkeyReconciler_CreateFirstConfig(t *testing.T) {
 			Namespace: "default",
 		},
 		Spec: redisv1.RedkeySpec{
-			Ephemeral: true,
-			Primaries: 3,
+			Ephemeral:    true,
+			Primaries:    3,
+			Availability: &redisv1.Availability{Readiness: redisv1.ReadinessTCP},
 		},
 	}
 
@@ -105,6 +106,7 @@ func TestRedkeyReconciler_CreateFirstConfig(t *testing.T) {
 
 	assert.Equal(t, "test-cluster-1", config.Name)
 	assert.Equal(t, 1, config.Spec.Sequence)
+	assert.Equal(t, cluster.Spec.Availability, config.Spec.Availability)
 	assert.Empty(t, storedConfig.Status.Nodes)
 
 	// Check status merged back to Redkey
