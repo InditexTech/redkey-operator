@@ -127,6 +127,7 @@ func (r *RedkeyReconciler) createNewConfig(ctx context.Context, cluster *redisv1
 			PurgeKeysOnRebalance: cluster.Spec.PurgeKeysOnRebalance,
 			Override:             cluster.Spec.Override,
 			Pdb:                  cluster.Spec.Pdb,
+			Availability:         cluster.Spec.Availability,
 		},
 	}
 

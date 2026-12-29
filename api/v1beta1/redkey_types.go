@@ -121,6 +121,11 @@ type RedkeySpec struct {
 	Pdb Pdb `json:"pdb,omitempty"`
 
 	// +optional
+	// Availability configures how the Redis pods help to keep the cluster available while they are restarted or
+	// evicted.
+	Availability *Availability `json:"availability,omitempty"`
+
+	// +optional
 	Override *RedkeyOverrideSpec `json:"override,omitempty"`
 
 	// +optional
@@ -389,6 +394,28 @@ type Pdb struct {
 	Enabled            bool               `json:"enabled,omitempty"`
 	PdbSizeUnavailable intstr.IntOrString `json:"pdbSizeUnavailable,omitempty"`
 	PdbSizeAvailable   intstr.IntOrString `json:"pdbSizeAvailable,omitempty"`
+}
+
+const (
+	// ReadinessClusterAware makes a Redis pod Ready according to the state of the cluster.
+	ReadinessClusterAware = "clusterAware"
+	// ReadinessTCP makes a Redis pod Ready when Redis answers, with the probe of ReadinessClusterAware in
+	// pass-through mode.
+	ReadinessTCP = "tcp"
+)
+
+// Availability configures how the Redis pods help to keep the cluster available while they are restarted or
+// evicted. Robin applies it to the pods; where it does not apply (standalone, no replicas) it is ignored.
+type Availability struct {
+	// Readiness is how the Redis pods report readiness. Unset keeps the tcpSocket probe. "clusterAware" and "tcp"
+	// are an exec probe, and changing between the two restarts no pod.
+	// +optional
+	// +kubebuilder:validation:Enum=clusterAware;tcp
+	Readiness string `json:"readiness,omitempty"`
+
+	// FailoverOnShutdown makes a primary hand its shard over to a replica before it stops.
+	// +optional
+	FailoverOnShutdown bool `json:"failoverOnShutdown,omitempty"`
 }
 
 // RedkeyOverrideSpec provides the ability to override the generated manifest of several child resources.

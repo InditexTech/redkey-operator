@@ -140,12 +140,46 @@ accordingly:
 | `image`, `version`, `config` (`redisConfig`) | [Upgrade](upgrade.md) — pods recycled with the new template |
 | `resources`, `labels`, `annotations`, `storage`, `override.statefulSet` | [Upgrade](upgrade.md) — pods recycled with the new template |
 | `override.service`, `pdb` | Applied **in place** to the Service and the PodDisruptionBudget; **no** pod recycle and no cluster operation |
+| `availability` | Setting or removing `readiness` or `failoverOnShutdown` changes the pod template: [upgrade](upgrade.md). Changing `readiness` between `clusterAware` and `tcp` restarts no pod. See [Availability](#availability) |
 | `robin` configuration only | Hot-reloaded by Robin; **no** pod recycle |
 | `purgeKeysOnRebalance` only | Recorded; no recycle on its own |
 
 Any change that alters the Redis pod template is detected via the pod's
 `controller-revision-hash` label, so it reliably triggers a recycle even when the
 container image is unchanged (see [Upgrade](upgrade.md#detecting-which-pods-still-need-recycling)).
+
+## Availability
+
+`spec.availability` configures how the Redis pods help to keep the cluster available while they are restarted or evicted, for example when the nodes of a Kubernetes cluster are drained one by one. It is optional, and without it nothing changes.
+
+```yaml
+spec:
+  availability:
+    readiness: clusterAware
+    failoverOnShutdown: true
+```
+
+| Field | Values | Meaning |
+|-------|--------|---------|
+| `readiness` | unset, `clusterAware`, `tcp` | How the Redis pods report readiness. Unset keeps the `tcpSocket` probe. `clusterAware` is an `exec` probe that looks at the state of the cluster. `tcp` is the same `exec` probe in pass-through mode, which only checks that Redis answers: it unblocks a drain without restarting any pod. |
+| `failoverOnShutdown` | `false` (default), `true` | A primary hands its shard over to a replica before it stops. |
+
+The operator carries the field to the `RedkeyConfig`, and Robin builds the pod template with it. Where it does not apply (standalone, a cluster without replicas), Robin ignores it, so the same values can be used in every environment.
+
+Upgrade the CRDs (with server-side apply) first, then the operator, then Robin, and then the chart. A CRD without the field **prunes it silently**, and a Robin that does not know it ignores it: the cluster behaves as if it were unset.
+
+### PodDisruptionBudget
+
+With `spec.pdb.enabled: true` and more than one primary, Robin creates a PodDisruptionBudget for the Redis pods with `pdbSizeAvailable` or `pdbSizeUnavailable`. With replicas and none of them set, it allows one pod at a time (`maxUnavailable: 1`). Without replicas and none of them set, the budget has no size, which **blocks every eviction**: set one of them.
+
+The budget sets `unhealthyPodEvictionPolicy: IfHealthyBudget`, honored by Kubernetes 1.27 or later: a running pod that is not `Ready` can be evicted when the budget allows it.
+
+```yaml
+spec:
+  pdb:
+    enabled: true
+    pdbSizeUnavailable: 1
+```
 
 ## Immutable fields
 

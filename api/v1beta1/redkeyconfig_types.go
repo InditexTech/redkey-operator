@@ -213,6 +213,11 @@ type RedkeyConfigSpec struct {
 	// +optional
 	Pdb Pdb `json:"pdb,omitempty"`
 
+	// Availability configures how the Redis pods help to keep the cluster available while they are restarted or
+	// evicted.
+	// +optional
+	Availability *Availability `json:"availability,omitempty"`
+
 	// RobinConfig provides Robin's operational settings overrides.
 	// +optional
 	RobinConfig *RobinConfig `json:"robinConfig,omitempty"`

@@ -86,6 +86,24 @@ spec:
                   secret:
                     type: string
                 type: object
+              availability:
+                description: |-
+                  Availability configures how the Redis pods help to keep the cluster available while they are restarted or
+                  evicted.
+                properties:
+                  failoverOnShutdown:
+                    description: FailoverOnShutdown makes a primary hand its shard
+                      over to a replica before it stops.
+                    type: boolean
+                  readiness:
+                    description: |-
+                      Readiness is how the Redis pods report readiness. Unset keeps the tcpSocket probe. "clusterAware" and "tcp"
+                      are an exec probe, and changing between the two restarts no pod.
+                    enum:
+                    - clusterAware
+                    - tcp
+                    type: string
+                type: object
               deletePVC:
                 description: |-
                   DeletePVC is the effective scale-down policy resolved by the Operator.
