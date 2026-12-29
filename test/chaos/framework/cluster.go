@@ -86,8 +86,51 @@ type ClusterOptions struct {
 	RedisResources *corev1.ResourceRequirements
 	// Pdb configures the PodDisruptionBudget.
 	Pdb redkeyv1beta1.Pdb
-	// StatefulSetOverride is applied to the Redis StatefulSet.
+	// StatefulSetOverride is applied to the Redis StatefulSet, together with the default override.
 	StatefulSetOverride *redkeyv1beta1.PartialStatefulSet
+	// NoOverride leaves out the default override (see withDefaultOverride).
+	NoOverride bool
+}
+
+// OverrideMarker is the key of the labels and the annotation of the default override.
+const OverrideMarker = "chaos.redkey.inditex.dev/override"
+
+// withDefaultOverride returns the override of the cluster. Unless NoOverride is set, it carries what the chart of a
+// real deployment writes, a label and an annotation on the Redis pods and a label on the Service, so that the faults
+// hit pods whose template went through the override merge of Robin: an override that dropped what Robin needs to
+// recreate a crashed pod went unnoticed while no chaos cluster had one (redkey-robin#242).
+func (o ClusterOptions) withDefaultOverride() *redkeyv1beta1.RedkeyOverrideSpec {
+	sts := o.StatefulSetOverride.DeepCopy()
+	if o.NoOverride {
+		if sts == nil {
+			return nil
+		}
+		return &redkeyv1beta1.RedkeyOverrideSpec{StatefulSet: sts}
+	}
+	if sts == nil {
+		sts = &redkeyv1beta1.PartialStatefulSet{}
+	}
+	if sts.Spec == nil {
+		sts.Spec = &redkeyv1beta1.PartialStatefulSetSpec{}
+	}
+	if sts.Spec.Template == nil {
+		sts.Spec.Template = &redkeyv1beta1.PartialPodTemplateSpec{}
+	}
+	meta := &sts.Spec.Template.Metadata
+	meta.Labels = withMarker(meta.Labels)
+	meta.Annotations = withMarker(meta.Annotations)
+	return &redkeyv1beta1.RedkeyOverrideSpec{
+		StatefulSet: sts,
+		Service:     &redkeyv1beta1.PartialService{Metadata: metav1.ObjectMeta{Labels: withMarker(nil)}},
+	}
+}
+
+func withMarker(m map[string]string) map[string]string {
+	if m == nil {
+		m = map[string]string{}
+	}
+	m[OverrideMarker] = "true"
+	return m
 }
 
 // DefaultClusterOptions returns chaos-tuned, ephemeral cluster options.
@@ -177,9 +220,7 @@ func (o ClusterOptions) BuildRedkey() *redkeyv1beta1.Redkey {
 		cluster.Spec.DeletePVC = ptr.To(false)
 		cluster.Spec.DeletePVCOnScaleDown = ptr.To(false)
 	}
-	if o.StatefulSetOverride != nil {
-		cluster.Spec.Override = &redkeyv1beta1.RedkeyOverrideSpec{StatefulSet: o.StatefulSetOverride}
-	}
+	cluster.Spec.Override = o.withDefaultOverride()
 	return cluster
 }
 

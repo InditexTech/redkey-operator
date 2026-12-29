@@ -7,6 +7,7 @@ package chaos
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -35,6 +36,16 @@ import (
 // more than the limits allow. Each spec also proves the fault was injected the way it says: the
 // container ended by a signal or by the OOM killer, the pod has a new UID, or the rest of the cluster
 // flagged the isolated node as failing.
+
+// labelNoOverride marks the specs that create their cluster without the default override.
+const labelNoOverride = "no-override"
+
+func noOverrideIf(noOverride bool) Labels {
+	if noOverride {
+		return Label(labelNoOverride)
+	}
+	return Label()
+}
 
 // abruptKinds are the abrupt faults, in the order the specs run them.
 var abruptKinds = []framework.AbruptKind{
@@ -82,14 +93,18 @@ var _ = Describe("Chaos with replicas: abrupt faults on a Ready ephemeral cluste
 		var fx *replicatedFixture
 
 		BeforeEach(func() {
-			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-ab-%d", GinkgoParallelProcess()),
-				framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false))
+			opts := framework.ReplicatedClusterOptions(clusterName, "", 3, 1, false)
+			opts.NoOverride = slices.Contains(CurrentSpecReport().Labels(), labelNoOverride)
+			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-ab-%d", GinkgoParallelProcess()), opts)
 		})
 
 		AfterEach(func() { fx.teardown() })
 
 		for _, kind := range abruptKinds {
-			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, false)), func() { fx.recoverFromAbrupt(kind, false) })
+			// The crash of a replica is the one without the default override, so that the pods of a cluster without any
+			// override are crashed too.
+			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, false)), noOverrideIf(kind == framework.AbruptCrash),
+				func() { fx.recoverFromAbrupt(kind, false) })
 			It(fmt.Sprintf("recovers from %s", abruptDesc(kind, true)), smokeIf(kind == framework.AbruptCrash),
 				func() { fx.recoverFromAbrupt(kind, true) })
 		}

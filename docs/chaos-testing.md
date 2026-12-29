@@ -171,6 +171,13 @@ known moment, so a failure tells which transition broke. The deterministic E2E s
 deleted during the transfer, Robin restarted while the reserve syncs or the old pods are recycled);
 these add the faults repeated or combined under load.
 
+**The override of the clusters.** Every cluster of the suite carries a `spec.override` like the one that the chart
+of a real deployment writes: a label and an annotation (`chaos.redkey.inditex.dev/override`) on the Redis pods and a
+label on the Service (`ClusterOptions.BuildRedkey`). The faults then hit pods whose template went through the override
+merge of Robin, which is where an override once dropped the annotation that Robin needs to recreate a crashed pod
+(redkey-robin#242). The override of a spec, like the anti-affinity of the drains, is kept with it. The crash of a
+replica of the ephemeral abrupt specs runs without any override (label `no-override`).
+
 **What every spec checks.** The fixture writes 300 *control keys* (`ctl:*`, no TTL) and 60 000
 ballast keys of 1 KiB before the fault, and waits until every replica holds the control keys. The
 Redis configuration uses `volatile-lru` so the k6 load, which writes keys with a TTL, is evicted and
@@ -1059,6 +1066,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | | `upgrade` | 20 | A Rolling N+1 upgrade with faults, and an upgrade together with a change of the topology. |
 | Kind of fault | `abrupt` | 37 | Crash of Redis, kill without grace, OOM, network partition and hang. |
 | | `hang` | 3 | The Redis of a primary hangs: on a Ready ephemeral and persistent cluster, and the old primary of a shard right after its failover in an upgrade. |
+| Override | `no-override` | 1 | The only spec whose cluster has no `spec.override`: the crash of a replica of an ephemeral cluster. Every other cluster has one (see [Clusters with replicas](#clusters-with-replicas-label-chaos-replicated)). |
 | Storage | `persistent` | 17 | Clusters with persistent volumes. |
 | Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
 | Environment | `drain` | 4 | Node drains: 2 with the regular dataset and 2 with a large one (`bigdata`). They need the Kind cluster with 7 workers, so they run in their own job. |
