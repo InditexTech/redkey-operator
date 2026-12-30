@@ -166,6 +166,15 @@ spec:
 
 The operator carries the field to the `RedkeyConfig`, and Robin builds the pod template with it. Where it does not apply (standalone, a cluster without replicas), Robin ignores it, so the same values can be used in every environment.
 
+The `redkey` chart of this repository writes its `availability` value into `spec.availability` as it is:
+
+```yaml
+# values.yaml
+availability:
+  readiness: clusterAware
+  failoverOnShutdown: true
+```
+
 Upgrade the CRDs (with server-side apply) first, then the operator, then Robin, and then the chart. A CRD without the field **prunes it silently**, and a Robin that does not know it ignores it: the cluster behaves as if it were unset.
 
 ### How a change of `readiness` is applied
