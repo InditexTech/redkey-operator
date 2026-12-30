@@ -1,0 +1,38 @@
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_e1cce70fe46b01 1183-1185
+  s_00d6d1a4b466b8::t_f802142da2b44f 484-489
+test/chaos/framework/invariants.go
+  s_00d6d1a4b466b8::t_f8c55fd38fc975 169-172,177-178
+  s_00d6d1a4b466b8::t_b3323eb9e6e986 270-272
+.github/workflows/chaos-on-demand.yml
+  s_00d6d1a4b466b8::t_1ea41fff4f46a9 486-495
+  s_00d6d1a4b466b8::t_72fa60fc8182d0 439-445
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_57d9cee090f2e4 14
+test/chaos/framework/invariants_test.go
+  s_00d6d1a4b466b8::t_c9d49392a5a1ae 90-104
+test/chaos/helpers_test.go
+  s_00d6d1a4b466b8::t_8a9372a8b12bd3 109-110
+  s_00d6d1a4b466b8::t_b0ab13b5772e44 99
+  s_00d6d1a4b466b8::t_378f72c58f54fd 125
+test/chaos/invariants_test.go
+  s_00d6d1a4b466b8::t_ec44c0bb06c9b8 96-98,101,117-135
+test/chaos/recording_test.go
+  s_00d6d1a4b466b8::t_9664a830f63d6a 69-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "ec02a82b5631f3e72930435964fac81b47547f43",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
