@@ -1,0 +1,27 @@
+docs/operator-guide/cluster-configuration.md
+  s_00d6d1a4b466b8::t_db74af20fc62c6 169-177
+charts/redkey/values.yaml
+  s_00d6d1a4b466b8::t_64dd54703e24c6 77-83
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_c5a367c0ce745b 14
+charts/redkey/templates/redkey.yaml
+  s_00d6d1a4b466b8::t_f95665503ae361 69-72
+charts/redkey/tests/availability_test.yaml
+  s_00d6d1a4b466b8::t_ff19487dfa910e 1-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e968969504e3ff4fbc59bfa377af8bb7cea03f15",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
