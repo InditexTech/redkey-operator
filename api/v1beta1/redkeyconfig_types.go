@@ -96,6 +96,11 @@ const (
 	ConditionClusterCheckPassing = "ClusterCheckPassing" // redis-cli --cluster check reports no problems.
 )
 
+// ConditionNodePlacement is False when the loss of one Kubernetes node would take every copy of a shard or the
+// majority of the primaries (redkey-robin#217). It does not count for Healthy, since nothing is broken until that node
+// is lost, and only clusters with replicas have it: the Operator mirrors it onto the Redkey while Robin writes it.
+const ConditionNodePlacement = "NodePlacement"
+
 // Progressing condition written by Robin on the RedkeyConfig that it is applying, and mirrored by the Operator onto
 // the Redkey. Status=True means the operation moves; it is False, with reason NoProgress and a message that says
 // what it waits for, when the configuration has made no progress for a while, which Robin never abandons by itself

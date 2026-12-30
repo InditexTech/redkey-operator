@@ -327,8 +327,10 @@ func setCondition(conditions *[]metav1.Condition, condType string, status metav1
 	})
 }
 
-// setHealthConditionsUnknown marks every health condition as Unknown with the given reason.
+// setHealthConditionsUnknown marks every health condition as Unknown with the given reason, and removes NodePlacement:
+// there are no pods to place.
 func setHealthConditionsUnknown(conditions *[]metav1.Condition, reason, message string, generation int64) {
+	meta.RemoveStatusCondition(conditions, redisv1.ConditionNodePlacement)
 	for _, condType := range healthConditionTypes {
 		meta.SetStatusCondition(conditions, metav1.Condition{
 			Type:               condType,
@@ -443,6 +445,35 @@ func aggregateHealthConditions(conditions *[]metav1.Condition, activeConfig *red
 		}
 		meta.SetStatusCondition(conditions, metav1.Condition{
 			Type:               condType,
+			Status:             metav1.ConditionUnknown,
+			Reason:             reasonReconciling,
+			ObservedGeneration: generation,
+		})
+	}
+	aggregateNodePlacementCondition(conditions, activeConfig, settled, generation)
+}
+
+// aggregateNodePlacementCondition mirrors NodePlacement like a health condition, but only while Robin writes it: a
+// cluster without replicas, or whose Robin does not report it, has none. It is Unknown while the cluster is not settled
+// only if the Redkey already had it.
+func aggregateNodePlacementCondition(
+	conditions *[]metav1.Condition, activeConfig *redisv1.RedkeyConfig, settled bool, generation int64,
+) {
+	src := meta.FindStatusCondition(activeConfig.Status.Conditions, redisv1.ConditionNodePlacement)
+	switch {
+	case settled && src != nil:
+		meta.SetStatusCondition(conditions, metav1.Condition{
+			Type:               redisv1.ConditionNodePlacement,
+			Status:             src.Status,
+			Reason:             src.Reason,
+			Message:            src.Message,
+			ObservedGeneration: generation,
+		})
+	case settled:
+		meta.RemoveStatusCondition(conditions, redisv1.ConditionNodePlacement)
+	case meta.FindStatusCondition(*conditions, redisv1.ConditionNodePlacement) != nil:
+		meta.SetStatusCondition(conditions, metav1.Condition{
+			Type:               redisv1.ConditionNodePlacement,
 			Status:             metav1.ConditionUnknown,
 			Reason:             reasonReconciling,
 			ObservedGeneration: generation,
