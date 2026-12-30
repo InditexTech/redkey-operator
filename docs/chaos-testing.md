@@ -165,7 +165,10 @@ started stayed for hours (redkey-robin#153). Both specs fail with a Robin withou
 The scenarios above create ephemeral clusters **without replicas**. The `replicated` scenarios
 (`test/chaos/replicated_*_test.go` and `drain_test.go`) cover clusters with `replicasPerPrimary > 0`:
 ephemeral 3 primaries × 1 replica as the base, with a persistent (AOF on a PVC per node) variant and
-a 2-replica variant. They do **not** use the disruptor: each spec injects a specific fault at a
+a 2-replica variant. With `CHAOS_AVAILABILITY=on` (the `availability` input of the workflow, off by default) each of
+them runs with `availability.readiness: clusterAware`, `availability.failoverOnShutdown` and a PodDisruptionBudget of
+one pod, so a pod is not Ready while any shard of its cluster is degraded. They do
+**not** use the disruptor: each spec injects a specific fault at a
 known moment, so a failure tells which transition broke. The deterministic E2E specs in
 `test/e2e/upgrade_*` keep covering the faults tied to one phase of a Rolling N+1 upgrade (a primary
 deleted during the transfer, Robin restarted while the reserve syncs or the old pods are recycled);
@@ -229,7 +232,7 @@ These specs inject them:
 | Fault | How it is injected | What happens to the pod |
 | ----- | ------------------ | ----------------------- |
 | Crash | `DEBUG SEGFAULT` (the clusters enable `enable-debug-command` and turn off `crash-memcheck-enabled`: the fast memory test that Redis runs when it crashes is diagnostic only, and took 85 s in one of 33 crashes of run 52144523785, redkey-operator#282) | The kubelet restarts the container **in the same pod**: same IP. A persistent node reloads its AOF and its identity. On an ephemeral cluster Redis does not start again (the *restart guard* of Robin) and Robin recreates the pod, with a new IP: its replica takes the shard over with its data, instead of synchronizing from an empty node that came back at the same address. |
-| Kill | The pod is deleted with a grace period of 0 | The container gets a SIGKILL and the StatefulSet creates the pod again, with a new IP. |
+| Kill | The pod is deleted with a grace period of 0. The kubelet still runs a `preStop` hook on such a delete, so in a pod with one (the [availability settings](#clusters-with-replicas-label-chaos-replicated)) Redis is first shut down with `SHUTDOWN NOSAVE NOW FORCE`, which leaves the hook nothing to hand over. | The container dies without handing its shard over and the StatefulSet creates the pod again, with a new IP. |
 | OOM kill | `maxmemory 0` and `DEBUG POPULATE` beyond the memory limit of the container | The kernel kills the container, which restarts in the same pod like a crash (and, on an ephemeral cluster, the pod is recreated). The spec refuses to run on a pod without a memory limit. |
 | Partition | `iptables` DROP rules between the pod and the other Redis pods, for four node timeouts (at least 20 s) | The pod keeps running and serving clients, but the cluster cannot reach it until the rules are lifted. |
 | Hang (`Label: hang`) | `DEBUG SLEEP` of 10 minutes, run in the background of the container | Redis answers neither clients nor the cluster bus, while its pod stays Running and Ready (the readiness probe is a TCP check, which the kernel answers). The liveness probe (a `PING`, redkey-robin#147) restarts the container in about a minute: a persistent node comes back in the same pod, and on an ephemeral cluster the restart guard keeps Redis down and Robin recreates the pod. |
@@ -299,6 +302,7 @@ recovery with the limits of that kind of window:
 | A replica, Robin or the operator deleted, or an operation in which no primary is lost (a scale-down, a change of replicas, an upgrade) | 0.5 node timeouts | 4, plus 2 per fault | 3 |
 | An abrupt fault on a replica (a crash, a kill, an OOM kill, a partition) | 1 node timeout | 2, plus 2 per fault | 2 |
 | A primary lost: alone, with Robin or the operator, with a replica of another shard, a node drain or a migration source; or a primary killed without grace | 3 node timeouts | 2, plus 26 per fault | 6 |
+| Pods evicted from a cluster with the availability settings, whose primaries hand their shard over (the [node drains](#node-drains-label-chaos-replicated-drain)) | 1 node timeout | 1, plus 1 per fault | 2 |
 | A primary whose container crashes or is OOM-killed (an ephemeral pod is recreated; a persistent one restarts in place) | 3 node timeouts | 2, plus 77 per fault | 10 |
 | A primary cut off from the cluster (a partition), also the one that the reserve pod of an upgrade synchronizes from | 3 node timeouts | 2, plus 36 per fault | 6 |
 | A primary whose Redis hangs (the liveness probe restarts it) | 4 node timeouts | 2, plus 12 per fault | 6 |
@@ -782,21 +786,25 @@ These specs need more than one node, so they run in their own Kind cluster
 `make test-chaos-drain`; in the single-node cluster they are skipped. The cluster is created with
 `pdb.enabled: true`, `pdbSizeUnavailable: 1` and a required pod anti-affinity override so each of
 its six Redis pods has its own node, and the evictions go through the Eviction API (so the budget is
-enforced) like `kubectl drain`. This is the configuration that exists today: the readiness of the
-Redis container is the TCP one and there is no `preStop` failover.
+enforced) like `kubectl drain`. The drains run twice, whatever `CHAOS_AVAILABILITY` says: with the
+availability settings (cluster-aware readiness and failover on shutdown), and as a baseline with the TCP
+readiness, which only measures.
 
 - **Drain of the node of a primary.** The first eviction must be allowed; the specs log how long the
-  replacement takes to be Ready for Kubernetes and how long until the shard is redundant again, and
-  what the client saw.
-- **A second drain right after the first, on another shard.** After the first replacement is Ready
-  the first node is uncordoned (as an upgraded node would be) and a pod of another shard is
-  evicted. The spec logs whether the budget blocked it (`DRAIN second eviction: the budget blocked
-  it ...`) or let it through while the first shard was not yet redundant (`GAP`). Both outcomes pass:
-  they require recovery and no data loss, and never delete the last copy of a shard on purpose.
-
-A readiness that reports not ready until the cluster is healthy is a separate piece of work. When it
-exists these specs should require the second eviction to be blocked until the first shard is
-redundant again.
+  replacement takes to be Ready, how long until the cluster is redundant again and what the client saw.
+  With the availability settings the replacement must be a synced replica once it is Ready, and the client
+  may only be redirected (see [Client limits](#client-limits)).
+- **A second drain right after the first, on another shard.** The first node is uncordoned (as an upgraded
+  node would be) and a pod of another shard is evicted before the first replacement has synchronized. With
+  the availability settings the budget must hold that eviction until the replacement is a synced replica
+  (`DRAIN second eviction: the budget blocked it for ...`). The baseline waits for the replacement to be
+  Ready, and logs whether the budget blocked the eviction or let it through while the first shard was not yet
+  redundant (`DRAIN baseline second eviction: GAP ...`); it only requires recovery and no data loss.
+- **A drain blocked by a shard that cannot synchronize.** The primary of a shard is told to wait 10 minutes
+  before it sends a full synchronization (`repl-diskless-sync-delay`) and its replica is evicted, so the
+  new replica stays without data. The budget must hold the eviction of a primary of another shard; after
+  `readiness: tcp` it must accept it without any pod being restarted by the change, and the cluster recovers
+  once the delay is restored. It needs no anti-affinity.
 
 #### Large datasets (`Label: bigdata, replicated`)
 
@@ -816,8 +824,8 @@ limit twice that, for the copy on write of the fork).
 | Upgrade | A Rolling N+1 upgrade: the reserve pods of each shard synchronize the whole shard. The time of each synchronization is logged (`BIGDATA upgrade, shard N: the reserve pods synchronized in <t>`). |
 | Scale-up 3→4 | The slots that the new primary takes are migrated with their data. |
 | Scale-down 4→3 | The slots of the removed primary are migrated away. The total of the data does not change. |
-| Node drain of a primary | The node of a primary is drained through the Eviction API with the PodDisruptionBudget (the [node drains](#node-drains-label-chaos-replicated-drain) fixture). The replacement synchronizes a whole shard, so the interval between Kubernetes calling it Ready and the shard being redundant again, which the drain specs print, is as long as the data makes it. |
-| Two consecutive node drains | A second drain, on another shard, right after the first replacement is Ready: with a large dataset the first shard is still synchronizing when the budget decides. |
+| Node drain of a primary | The node of a primary is drained through the Eviction API with the PodDisruptionBudget (the [node drains](#node-drains-label-chaos-replicated-drain) fixture). The replacement synchronizes a whole shard and is not Ready until it has, so the time that the drain specs print grows with the data. |
+| Two consecutive node drains | A second drain, on another shard, as soon as the first replacement answers: with a large dataset the first shard is still synchronizing, and the budget holds the eviction. |
 
 The node drains need the Kind cluster with seven workers, so they run in the `drain` job, with
 `make test-chaos-drain LABEL='bigdata && drain'`.
@@ -891,6 +899,9 @@ make test-chaos LABEL=scale-down
 
 # The abrupt faults
 make test-chaos LABEL=abrupt
+
+# The clusters with replicas with the availability settings
+make test-chaos LABEL='replicated && !drain' CHAOS_AVAILABILITY=on
 
 # Only the soak, for an hour
 make test-chaos LABEL=soak CHAOS_SOAK_DURATION=1h
@@ -972,6 +983,7 @@ gh workflow run chaos-on-demand.yml --ref feature/my-operator-branch -f label=ab
 | `limits-factor` | `1` | `CHAOS_CLIENT_LIMITS_FACTOR`. |
 | `invariants` | `enforce` | `CHAOS_INVARIANTS`: `enforce`, `warn` or `off` (see [End-of-spec invariants](#end-of-spec-invariants)). |
 | `bigdata-mib` | *(empty, 256)* | `CHAOS_BIGDATA_MIB`: MiB of data per primary of the `bigdata` level. |
+| `availability` | `off` | `CHAOS_AVAILABILITY`: `on` runs every cluster with replicas with the availability settings (see [Clusters with replicas](#clusters-with-replicas-label-chaos-replicated)). |
 
 A first job, `Plan`, validates the inputs and counts the specs that the filter selects (the level
 narrowed by the label; a Ginkgo dry run, without a cluster). It starts one job for each group that
@@ -1053,9 +1065,9 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 93 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 86 specs. |
+| Everything | `chaos` | 96 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 89 specs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
-| Cluster | `replicated` | 76 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
+| Cluster | `replicated` | 79 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
 | | `r2` | 5 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
 | | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
@@ -1069,7 +1081,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | Override | `no-override` | 1 | The only spec whose cluster has no `spec.override`: the crash of a replica of an ephemeral cluster. Every other cluster has one (see [Clusters with replicas](#clusters-with-replicas-label-chaos-replicated)). |
 | Storage | `persistent` | 17 | Clusters with persistent volumes. |
 | Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
-| Environment | `drain` | 4 | Node drains: 2 with the regular dataset and 2 with a large one (`bigdata`). They need the Kind cluster with 7 workers, so they run in their own job. |
+| Environment | `drain` | 7 | Node drains: 2 with the availability settings, 2 as a baseline, 1 blocked by a shard that cannot synchronize and 2 with a large dataset (`bigdata`). They run in their own job, on the Kind cluster with 7 workers. |
 | Size | `bigdata` | 7 | A replica, a primary, an upgrade, a scale-up, a scale-down and two node drains with a large dataset. Only `level=bigdata` and `LABEL=bigdata` run them; see [Large datasets](#large-datasets-label-bigdata-replicated). |
 
 What to run when:
@@ -1190,6 +1202,7 @@ of `workflow_dispatch` themselves can only be tried once the workflow is on the 
 | `CHAOS_TIMEOUT` | `180m` (`120m` with `TEST_PARALLEL_PROCESS` above 1) | Time limit of the whole Ginkgo run, as a Go duration. Raise it when the soak lasts hours (for example `CHAOS_TIMEOUT=330m`). |
 | `CHAOS_BIGDATA_MIB` | `256` | MiB of data on each primary of the [`bigdata` specs](#large-datasets-label-bigdata-replicated), in a cluster of three primaries. The recovery timeouts grow in proportion above 256. |
 | `CHAOS_BALLAST_KEYS`, `CHAOS_BALLAST_SIZE` | `60000`, `1024` | Number of keys without TTL that the regular specs write before each spec, and the size of each value in bytes. |
+| `CHAOS_AVAILABILITY` | `off` | `on` creates the clusters with replicas with `availability.readiness: clusterAware`, `availability.failoverOnShutdown` and a PodDisruptionBudget of one pod. The [node drains](#node-drains-label-chaos-replicated-drain) set their own. |
 | `CHAOS_DISRUPTION_INTERVAL` | `30` | Base cadence, in seconds (jittered ±25%), at which the background disruptor deletes pods while active. The disruptor stays active until the cluster converges, so this must be larger than the single-pod recovery time; too low and the cluster never reaches a clean window and readiness never converges (the spec times out). |
 | `CHAOS_DISRUPTION_REBALANCE_INTERVAL` | `120` | Slower cadence, in seconds, used once the cluster is structurally healthy and only a slot rebalance is pending. A rebalance is a multi-slot migration that any pod deletion aborts, so the disruptor slows down to give it a window to finish while still exercising disruption. |
 | `CHAOS_KEEP_NAMESPACE_ON_FAILED` | *(unset)* | When set to a truthy value, the namespace of a failed spec is preserved instead of deleted, for post-mortem inspection with `kubectl`. Clean it up manually afterwards. |

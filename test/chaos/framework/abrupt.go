@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -284,11 +285,25 @@ func LivenessFailed(ctx context.Context, clientset kubernetes.Interface, namespa
 }
 
 // KillPod force-deletes a pod (grace period 0), so its container is killed without any chance to shut
-// down, and returns the UID the pod had so WaitPodReplaced can tell its replacement apart.
+// down, and returns the UID the pod had so WaitPodReplaced can tell its replacement apart. The kubelet
+// runs a preStop hook even on a force delete, and the failover hook would hand the shard over before the
+// container dies, so the Redis of a pod with one is shut down first, which closes its connections as a
+// kill does and leaves the hook nothing to hand over.
 func KillPod(ctx context.Context, clientset kubernetes.Interface, namespace, pod string) (types.UID, error) {
-	uid, err := PodUID(ctx, clientset, namespace, pod)
+	p, err := clientset.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("getting pod %s before killing it: %w", pod, err)
+	}
+	uid := p.UID
+	if slices.ContainsFunc(p.Spec.Containers, func(c corev1.Container) bool {
+		return c.Name == RedisContainer && c.Lifecycle != nil && c.Lifecycle.PreStop != nil
+	}) {
+		// The exec ends with an error when the server is gone before it replies, which is expected.
+		const shutdown = "redis-cli shutdown nosave now force"
+		stdout, stderr, _ := e2e.ExecInPodContext(ctx, namespace, pod, RedisContainer, shutdown)
+		if err := abruptReply("SHUTDOWN", pod, stdout, stderr); err != nil {
+			return "", err
+		}
 	}
 	err = clientset.CoreV1().Pods(namespace).Delete(ctx, pod, metav1.DeleteOptions{
 		GracePeriodSeconds: ptr.To(int64(0)),

@@ -70,6 +70,11 @@ on:
         type: choice
         options: [enforce, warn, off]
         default: enforce
+      availability:
+        description: "Create every cluster with replicas with the availability settings: the cluster-aware readiness, the failover on shutdown and a PodDisruptionBudget of one pod (CHAOS_AVAILABILITY). The node drains choose their own"
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
 
 env:
   OPERATOR_VERSION: test-chaos
@@ -108,6 +113,7 @@ jobs:
         INPUT_LIMITS: ${{ inputs.client-limits }}
         INPUT_FACTOR: ${{ inputs.limits-factor }}
         INPUT_INVARIANTS: ${{ inputs.invariants }}
+        INPUT_AVAILABILITY: ${{ inputs.availability }}
         INPUT_BIGDATA_MIB: ${{ inputs.bigdata-mib }}
       run: |
         fail() { echo "::error::$1"; exit 1; }
@@ -272,6 +278,7 @@ jobs:
           echo
           echo "- Client limits: \`${limits_mode}\` x \`${limits_factor}\` (the client limits and the bounds of the recoveries)"
           echo "- End-of-spec invariants: \`${invariants_mode}\`"
+          echo "- Availability in the clusters with replicas: \`${INPUT_AVAILABILITY:-off}\`"
           if [[ "${any_soak}" -eq 1 ]]; then
             echo "- Soak duration: \`${soak_each}\` per soak spec"
           fi
@@ -303,6 +310,7 @@ jobs:
       CHAOS_CLIENT_LIMITS_FACTOR: ${{ inputs.limits-factor }}
       CHAOS_INVARIANTS: ${{ inputs.invariants }}
       CHAOS_BIGDATA_MIB: ${{ inputs.bigdata-mib }}
+      CHAOS_AVAILABILITY: ${{ inputs.availability }}
       CHAOS_TIMEOUT: 320m
       # A failed spec leaves its namespace, which is where the diagnostics are collected from.
       CHAOS_KEEP_NAMESPACE_ON_FAILED: 'true'
@@ -399,6 +407,7 @@ jobs:
           echo "- Robin: \`${ROBIN_REF}\` at \`${ROBIN_SHA:0:12}\`"
           echo "- Client limits: \`${CHAOS_CLIENT_LIMITS:-enforce}\` x \`${CHAOS_CLIENT_LIMITS_FACTOR:-1}\`"
           echo "- End-of-spec invariants: \`${CHAOS_INVARIANTS:-enforce}\`"
+          echo "- Availability in the clusters with replicas: \`${CHAOS_AVAILABILITY:-off}\`"
           if [[ "${GROUP_NAME}" == soak* ]]; then
             echo "- Soak duration: \`${CHAOS_SOAK_DURATION:-20m}\` per soak spec"
           fi
