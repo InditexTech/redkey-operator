@@ -122,6 +122,9 @@ conditions on each `RedkeyConfig`, which the Operator aggregates onto the `Redke
 | `ReplicasBalanced` | Replicas are correctly spread across primaries |
 | `ReplicasLinked` | Every replica has its link to its primary up, that is, holds a complete copy of its shard. It is `False` while a replica loads its first synchronization and when a replica never reconnects, so a shard whose replica is not linked is not reported as healthy |
 | `ClusterCheckPassing` | `redis-cli --cluster check` reports no problems |
+| `NodePlacement` | Only in clusters with replicas: the loss of one Kubernetes node takes neither every copy of a shard nor the majority of the primaries. When it is `False`, the message names the shards with every copy on one node and the nodes with too many primaries (up to three problems) |
+
+`NodePlacement` is not part of `Healthy`: nothing is broken until a node is lost. Robin places each replica on another node than its primary when it creates, scales or repairs a cluster and there is one to choose, but never moves an attached replica because of its node, and it does not choose where the primaries run: [spread the pods](operator-guide/cluster-configuration.md#availability) over enough nodes to clear it.
 
 These conditions are an **orthogonal health axis** and do **not** affect `Phase`
 (`Ready`/`Configuring`/`Error`). While a configuration operation is in progress the health report is

@@ -190,6 +190,10 @@ Robin ───── applies it in its next cycle (30 s by default), after any 
 
 Without replicas the field is ignored and nothing is restarted. A drain that waits because the pods are not `Ready` is covered in [troubleshooting](troubleshooting.md#a-node-drain-waits-the-redis-pods-are-not-ready).
 
+### Where the replicas run
+
+Robin places each replica on another Kubernetes node than its primary when it creates, scales or repairs a cluster and there is one to choose. It is a preference: it never blocks, and a replica that is already attached is not moved because of its node. It does not choose where the primaries run, so spread the Redis pods over the nodes with `override.statefulSet` (pod anti-affinity or a topology spread constraint): with fewer than three nodes for three primaries, one node holds the majority of them. The `NodePlacement` condition of the `Redkey` says what is left, see [cluster health conditions](../redkey-cluster-status.md#cluster-health-conditions).
+
 ### PodDisruptionBudget
 
 With `spec.pdb.enabled: true` and more than one primary, Robin creates a PodDisruptionBudget for the Redis pods with `pdbSizeAvailable` or `pdbSizeUnavailable`. With replicas and none of them set, it allows one pod at a time (`maxUnavailable: 1`). Without replicas and none of them set, the budget has no size, which **blocks every eviction**: set one of them.

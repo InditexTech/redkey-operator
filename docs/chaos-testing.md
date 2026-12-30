@@ -806,6 +806,12 @@ readiness, which only measures.
   `readiness: tcp` it must accept it without any pod being restarted by the change, and the cluster recovers
   once the delay is restored. It needs no anti-affinity.
 
+The same job runs the **placement** spec, which needs three schedulable workers: the Redis pods of a 3×1 cluster are
+kept on three of them, two on each (node affinity and a topology spread), so that every replica can run apart from its
+primary. No shard may have both copies on one node, after the cluster is created and after it is scaled up to 4
+primaries, and the `NodePlacement` condition of the `Redkey` must be `True` with 3 primaries and report the node with
+the majority of them with 4. It needs a Robin with redkey-robin#217.
+
 #### Large datasets (`Label: bigdata, replicated`)
 
 The other specs hold about 60 MB (60 000 keys of 1 KiB), which a replica synchronizes in a few seconds.
@@ -1065,9 +1071,9 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 
 | Axis | Label | Specs | What it selects |
 | ---- | ----- | ----- | --------------- |
-| Everything | `chaos` | 96 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 89 specs. |
+| Everything | `chaos` | 97 | Every spec: the suite carries the label. `level=full` and `make test-chaos` run it as `chaos && !bigdata`, 90 specs. |
 | | `smoke` | 8 | A handful of representative specs, one per area plus one abrupt fault, a persistent cluster and a cluster without replicas. It is what `level=smoke` runs; see [the smoke level](#the-smoke-level). |
-| Cluster | `replicated` | 79 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
+| Cluster | `replicated` | 80 | Clusters with replicas (one per primary), soak, node drains and large datasets included. |
 | | `r2` | 5 | Two replicas per primary. |
 | | `load` | 8 | The older scenarios for clusters **without** replicas, under k6 load. `purge` (4) and `nopurge` (4) are the same ones with and without purging the keys on a rebalance. |
 | | `topology` | 3 | The older scenarios of a corrupted topology, for clusters without replicas. |
@@ -1081,7 +1087,7 @@ lists the labels of the suite, and the same filter works locally (`make test-cha
 | Override | `no-override` | 1 | The only spec whose cluster has no `spec.override`: the crash of a replica of an ephemeral cluster. Every other cluster has one (see [Clusters with replicas](#clusters-with-replicas-label-chaos-replicated)). |
 | Storage | `persistent` | 17 | Clusters with persistent volumes. |
 | Duration | `soak` | 4 | The long runs of faults and operations: on an ephemeral and on a persistent cluster with replicas, and on a persistent and on an ephemeral cluster [without replicas](#soak-without-replicas-label-chaos-soak-persistent). |
-| Environment | `drain` | 7 | Node drains: 2 with the availability settings, 2 as a baseline, 1 blocked by a shard that cannot synchronize and 2 with a large dataset (`bigdata`). They run in their own job, on the Kind cluster with 7 workers. |
+| Environment | `drain` | 8 | Node drains: 2 with the availability settings, 2 as a baseline, 1 blocked by a shard that cannot synchronize and 2 with a large dataset (`bigdata`), and the placement of the replicas. They run in their own job, on the Kind cluster with 7 workers. |
 | Size | `bigdata` | 7 | A replica, a primary, an upgrade, a scale-up, a scale-down and two node drains with a large dataset. Only `level=bigdata` and `LABEL=bigdata` run them; see [Large datasets](#large-datasets-label-bigdata-replicated). |
 
 What to run when:

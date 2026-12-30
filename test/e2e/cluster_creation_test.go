@@ -16,6 +16,8 @@ import (
 	"github.com/inditextech/redkey-operator/test/e2e/framework"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -108,6 +110,14 @@ var _ = Describe("Cluster Creation", Ordered, Label("creation"), func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(config.Status.ConfigPhase).To(Equal(redkeyv1beta1.ConfigPhaseApplied))
 			Expect(config.Status.Status).To(Equal(redkeyv1beta1.ClusterStatusReady))
+
+			By("verifying a cluster without replicas reports no node placement")
+			Eventually(func(g Gomega) {
+				rk := &redkeyv1beta1.Redkey{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: clusterNs}, rk)).To(Succeed())
+				g.Expect(meta.IsStatusConditionTrue(rk.Status.Conditions, redkeyv1beta1.ConditionHealthy)).To(BeTrue())
+				g.Expect(meta.FindStatusCondition(rk.Status.Conditions, redkeyv1beta1.ConditionNodePlacement)).To(BeNil())
+			}, framework.DefaultTimeout, framework.DefaultPollInterval).Should(Succeed())
 		})
 	})
 
@@ -170,6 +180,16 @@ var _ = Describe("Cluster Creation", Ordered, Label("creation"), func() {
 			}
 			Expect(primaries).To(Equal(3))
 			Expect(replicas).To(Equal(3))
+
+			By("verifying the Redkey reports that every copy of each shard is on the single node")
+			Eventually(func(g Gomega) {
+				rk := &redkeyv1beta1.Redkey{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: clusterNs}, rk)).To(Succeed())
+				placement := meta.FindStatusCondition(rk.Status.Conditions, redkeyv1beta1.ConditionNodePlacement)
+				g.Expect(placement).NotTo(BeNil())
+				g.Expect(placement.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(placement.Message).To(ContainSubstring("every copy of the shard"))
+			}, framework.DefaultTimeout, framework.DefaultPollInterval).Should(Succeed())
 		})
 	})
 
