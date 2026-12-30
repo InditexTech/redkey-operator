@@ -1,0 +1,41 @@
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_9e82d5f11dfb02 125-127
+internal/controller/redkey_config.go
+  s_00d6d1a4b466b8::t_a6b084424b128e 330-331,333
+  s_00d6d1a4b466b8::t_c3207ebc7af29f 453-481
+test/chaos/placement_test.go
+  s_00d6d1a4b466b8::t_dab16d516c1a8d 1-121
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_597033c2d4f884 14
+internal/controller/redkey_config_test.go
+  s_00d6d1a4b466b8::t_6c0c31c566bb87 1001-1031
+test/e2e/cluster_creation_test.go
+  s_00d6d1a4b466b8::t_81dcccef7b114a 183-192
+  s_00d6d1a4b466b8::t_ac8141673eb014 113-120
+  s_00d6d1a4b466b8::t_e020bfd822dfd8 19-20
+api/v1beta1/redkeyconfig_types.go
+  s_00d6d1a4b466b8::t_ec99104ad4fd67 99-103
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_303345eb7554cb 809-814
+  s_00d6d1a4b466b8::t_bf353086d20c60 1090
+  s_00d6d1a4b466b8::t_e588fd2cae899c 1074
+  s_00d6d1a4b466b8::t_511e08344c59c4 1076
+docs/operator-guide/cluster-configuration.md
+  s_00d6d1a4b466b8::t_b520ffade5f463 193-196
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "7a9867e1de0e3651dfebb928c41a5d72de801e40",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
