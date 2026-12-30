@@ -481,6 +481,12 @@ on one line with its first and its last line, where `redis-cli` prints the reaso
 the failed or canceled ASM tasks that the nodes keep (`task`). The summary of a job puts them together
 (see [Reading the result](#reading-the-result)), so a run that passes shows what it hid.
 
+**Slots given up with replicas (#301).** `Giving up the slots of a dead primary: no replica of it can take them
+over` is how Robin recovers a shard that it lost. Without replicas that is every lost primary; with them it can mean
+that data was lost, and only 300 control keys would tell. So a spec of a cluster with replicas in which Robin logs it
+prints the full lines (`SLOTS GIVEN UP`, with the node and the slots) and keeps its recording, without failing: the
+job uploads it even when it passes, and the summary lists the lines.
+
 #### Recovery time
 
 The client limits say what the clients saw; the recovery says how long the cluster took. Every
@@ -1174,7 +1180,9 @@ When a job fails or is cancelled it uploads the artifact `chaos-<group>-<run id>
   `redkeyconfigs.json`), `pods.json`, `events.json` and, for every running Redis pod, `redis-<pod>.txt`
   with `CLUSTER INFO`, `CLUSTER NODES`, `CLUSTER MIGRATION STATUS ALL` and `INFO replication`, or, when
   its Redis does not answer `PING`, the `State` and the `wchan` of its `redis-server` process. The
-  recording of a spec that passes is removed.
+  recording of a spec that passes is removed, except when Robin gave up slots in a cluster with replicas (see
+  [End-of-spec invariants](#end-of-spec-invariants)): a job that passes uploads those alone, as
+  `chaos-<group>-<run id>-recordings`.
 
 `test/chaos/collect-artifacts.sh <dir>` writes the same files for the namespaces left in the cluster
 of your `kubectl` context, which is also useful after a local run with

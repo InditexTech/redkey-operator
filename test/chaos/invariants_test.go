@@ -93,11 +93,12 @@ func describeCondition(c *metav1.Condition) string {
 }
 
 // checkEndOfSpecLogs checks the invariants that the recorded logs tell: no ERROR line of Robin that the allowlist
-// does not accept, and no crash of Redis that no fault caused. It prints the anomalies of the logs.
-func checkEndOfSpecLogs(dir string) []string {
+// does not accept, and no crash of Redis that no fault caused. It prints the anomalies of the logs, and returns the
+// slots that Robin gave up (see reportSlotsGivenUp).
+func checkEndOfSpecLogs(dir string) ([]string, []framework.RobinLogLine) {
 	scan, err := framework.ScanRecording(dir)
 	if err != nil {
-		return []string{fmt.Sprintf("the recorded logs could not be read: %v", err)}
+		return []string{fmt.Sprintf("the recorded logs could not be read: %v", err)}, nil
 	}
 	for _, a := range scan.Anomalies {
 		GinkgoWriter.Println(a)
@@ -113,7 +114,25 @@ func checkEndOfSpecLogs(dir string) []string {
 	for _, c := range scan.UninjectedCrashes() {
 		problems = append(problems, fmt.Sprintf("crash of Redis that no fault caused, in %s: %s", c.File, c.Header))
 	}
-	return problems
+	return problems, scan.SlotsGivenUp
+}
+
+// reportSlotsGivenUp prints the lines with which Robin gave up slots in a cluster with replicas, where it can mean
+// that data was lost, and reports whether there are any, so that the recording of the spec is kept to diagnose them.
+// Without replicas it is what Robin does with every primary that is lost.
+func reportSlotsGivenUp(namespace string, lines []framework.RobinLogLine) bool {
+	if len(lines) == 0 {
+		return false
+	}
+	rk := &redkeyv1beta1.Redkey{}
+	err := k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: clusterName}, rk)
+	if err == nil && rk.Spec.ReplicasPerPrimary == 0 {
+		return false
+	}
+	for _, l := range lines[:min(len(lines), maxListedProblems)] {
+		GinkgoWriter.Printf("SLOTS GIVEN UP in %s: %s\n", namespace, l.Raw)
+	}
+	return true
 }
 
 // endOfSpecError turns the problems of the invariants into the error that fails the spec, or into a warning when
