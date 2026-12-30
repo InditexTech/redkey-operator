@@ -166,7 +166,42 @@ spec:
 
 The operator carries the field to the `RedkeyConfig`, and Robin builds the pod template with it. Where it does not apply (standalone, a cluster without replicas), Robin ignores it, so the same values can be used in every environment.
 
+The `redkey` chart of this repository writes its `availability` value into `spec.availability` as it is:
+
+```yaml
+# values.yaml
+availability:
+  readiness: clusterAware
+  failoverOnShutdown: true
+```
+
 Upgrade the CRDs (with server-side apply) first, then the operator, then Robin, and then the chart. A CRD without the field **prunes it silently**, and a Robin that does not know it ignores it: the cluster behaves as if it were unset.
+
+### How a change of `readiness` is applied
+
+```text
+Redkey (spec.availability.readiness)
+   │
+   ▼
+Operator ── creates a RedkeyConfig with a copy of the spec
+   ▼
+Robin ───── applies it in its next cycle (30 s by default), after any operation in progress
+   │
+   ├─ clusterAware <-> tcp
+   │     Robin updates the ConfigMap <name>-availability
+   │     The kubelet propagates it to the pods (about a minute and a half)
+   │     The readiness probe uses the new mode: no pod is restarted
+   │
+   └─ unset <-> clusterAware or tcp
+         The probe is added to or removed from the pod template
+         Rolling upgrade: the pods are recreated
+```
+
+Without replicas the field is ignored and nothing is restarted. A drain that waits because the pods are not `Ready` is covered in [troubleshooting](troubleshooting.md#a-node-drain-waits-the-redis-pods-are-not-ready).
+
+### Where the replicas run
+
+Robin places each replica on another Kubernetes node than its primary when it creates, scales or repairs a cluster and there is one to choose. It is a preference: it never blocks, and a replica that is already attached is not moved because of its node. It does not choose where the primaries run, so spread the Redis pods over the nodes with `override.statefulSet` (pod anti-affinity or a topology spread constraint): with fewer than three nodes for three primaries, one node holds the majority of them. The `NodePlacement` condition of the `Redkey` says what is left, see [cluster health conditions](../redkey-cluster-status.md#cluster-health-conditions).
 
 ### PodDisruptionBudget
 

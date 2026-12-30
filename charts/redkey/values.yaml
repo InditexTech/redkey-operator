@@ -74,6 +74,13 @@ resources:
 #   enabled: true
 #   pdbSizeUnavailable: 1
 
+# How the Redis pods help to keep a cluster with replicas available while they are restarted or evicted
+# (spec.availability, see docs/operator-guide/cluster-configuration.md#availability). Unset, nothing changes.
+# It does not create the PodDisruptionBudget nor spread the pods over the nodes: set pdb and override for that.
+# availability:
+#   readiness: clusterAware     # clusterAware | tcp. Unset keeps the TCP readiness probe
+#   failoverOnShutdown: true    # default false
+
 # Override generated child resources (StatefulSet, Service)
 # override:
 #   statefulSet: {}

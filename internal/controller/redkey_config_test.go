@@ -998,6 +998,37 @@ func TestAggregateConditions_HealthConditions_CopiedWhenSettled(t *testing.T) {
 	assert.Equal(t, "Reconciling", membership.Reason)
 }
 
+func TestAggregateConditions_NodePlacement(t *testing.T) {
+	config := func(phase string, conditions ...metav1.Condition) *redisv1.RedkeyConfig {
+		status := redisv1.ClusterStatusReady
+		if phase == redisv1.ConfigPhaseInProgress {
+			status = redisv1.ClusterStatusScalingDown
+		}
+		return &redisv1.RedkeyConfig{Status: redisv1.RedkeyConfigStatus{ConfigPhase: phase, Status: status, Conditions: conditions}}
+	}
+	reported := metav1.Condition{
+		Type: redisv1.ConditionNodePlacement, Status: metav1.ConditionFalse, Reason: "SharedNodes", Message: "node a",
+	}
+	placement := func(c []metav1.Condition) *metav1.Condition {
+		return meta.FindStatusCondition(c, redisv1.ConditionNodePlacement)
+	}
+
+	applied := config(redisv1.ConfigPhaseApplied, reported)
+	conditions := aggregateConditions(nil, applied, applied, 1)
+	require.NotNil(t, placement(conditions))
+	assert.Equal(t, "node a", placement(conditions).Message)
+
+	scaling := config(redisv1.ConfigPhaseInProgress)
+	assert.Equal(t, metav1.ConditionUnknown, placement(aggregateConditions(conditions, scaling, scaling, 2)).Status)
+	assert.Nil(t, placement(aggregateConditions(nil, scaling, scaling, 2)), "a Redkey that never had it")
+
+	without := config(redisv1.ConfigPhaseApplied)
+	assert.Nil(t, placement(aggregateConditions(conditions, without, without, 3)), "no replicas, or an older Robin")
+
+	setHealthConditionsUnknown(&conditions, reasonScaledToZero, "", 4)
+	assert.Nil(t, placement(conditions))
+}
+
 func TestAggregateConditions_HealthConditions_UnknownWhileReconciling(t *testing.T) {
 	config := &redisv1.RedkeyConfig{
 		Status: redisv1.RedkeyConfigStatus{

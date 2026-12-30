@@ -96,6 +96,7 @@ func teardownChaosNamespace(namespace *corev1.Namespace, k6DepName string) {
 	}
 
 	var endErr error
+	keepForSlots := false
 	if namespaceName != "" {
 		check := !CurrentSpecReport().Failed() && framework.GetInvariantsMode() != framework.InvariantsOff
 		var problems []string
@@ -105,7 +106,8 @@ func teardownChaosNamespace(namespace *corev1.Namespace, k6DepName string) {
 		}
 		// The anomalies of the logs are printed for every spec; the recorder is stopped first so that they are
 		// complete.
-		logProblems := checkEndOfSpecLogs(stopRecording(namespaceName))
+		logProblems, givenUp := checkEndOfSpecLogs(stopRecording(namespaceName))
+		keepForSlots = reportSlotsGivenUp(namespaceName, givenUp)
 		if check {
 			endErr = endOfSpecError(namespaceName, append(problems, logProblems...))
 		}
@@ -120,7 +122,7 @@ func teardownChaosNamespace(namespace *corev1.Namespace, k6DepName string) {
 		Expect(framework.StopK6Load(ctx, k8sClientset, namespaceName, k6DepName)).To(Succeed(),
 			"failed to clean up k6 deployment %s in namespace %s", k6DepName, namespaceName)
 	}
-	finishRecordingKeeping(namespaceName, failed)
+	finishRecordingKeeping(namespaceName, failed || keepForSlots)
 	if skipDeleteNamespace && failed {
 		GinkgoWriter.Printf(
 			"CHAOS_KEEP_NAMESPACE_ON_FAILED is set and spec failed — preserving namespace %s for inspection\n",

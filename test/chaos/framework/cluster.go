@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
@@ -86,6 +87,8 @@ type ClusterOptions struct {
 	RedisResources *corev1.ResourceRequirements
 	// Pdb configures the PodDisruptionBudget.
 	Pdb redkeyv1beta1.Pdb
+	// Availability is the spec.availability of the cluster.
+	Availability *redkeyv1beta1.Availability
 	// StatefulSetOverride is applied to the Redis StatefulSet, together with the default override.
 	StatefulSetOverride *redkeyv1beta1.PartialStatefulSet
 	// NoOverride leaves out the default override (see withDefaultOverride).
@@ -167,7 +170,20 @@ func ReplicatedClusterOptions(
 			corev1.ResourceMemory: resource.MustParse("128Mi"),
 		},
 	}
+	if replicasPerPrimary > 0 && AvailabilityEnabled() {
+		opts = opts.WithAvailability()
+	}
 	return opts
+}
+
+// WithAvailability returns the options with what keeps a cluster with replicas available while its pods are
+// evicted: the cluster-aware readiness, the failover on shutdown and a PodDisruptionBudget of one pod.
+func (o ClusterOptions) WithAvailability() ClusterOptions {
+	o.Availability = &redkeyv1beta1.Availability{
+		Readiness: redkeyv1beta1.ReadinessClusterAware, FailoverOnShutdown: true,
+	}
+	o.Pdb = redkeyv1beta1.Pdb{Enabled: true, PdbSizeUnavailable: intstr.FromInt32(1)}
+	return o
 }
 
 // NoReplicasClusterOptions returns options for a cluster without replicas, ephemeral or persistent,
@@ -204,6 +220,7 @@ func (o ClusterOptions) BuildRedkey() *redkeyv1beta1.Redkey {
 			DeletePVC:            ptr.To(true),
 			Resources:            defaultRedisResources(),
 			Pdb:                  o.Pdb,
+			Availability:         o.Availability.DeepCopy(),
 		},
 	}
 	if o.Config != "" {

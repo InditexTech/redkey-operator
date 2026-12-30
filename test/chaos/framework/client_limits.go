@@ -89,6 +89,13 @@ var (
 		Gap: 3, FailedBase: 2, FailedPerFault: 26, Streak: 6,
 		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
 	}
+	// LimitsPlannedHandover is for a window in which pods are evicted from a cluster whose primaries hand their
+	// shards over before they stop: clients are redirected, and at most the write that was on its way to the pod
+	// that goes away fails.
+	LimitsPlannedHandover = ClientLimits{
+		Gap: 1, FailedBase: 1, FailedPerFault: 1, Streak: 2,
+		Recovery: RecoveryBounds{Back: 5.5, Waited: 4.5, Exposure: 5.5, PerFault: true},
+	}
 	// LimitsOverlappingFaults is for a window in which a shard loses a replica and then its primary
 	// before the replica is back: the election starts with fewer candidates and takes longer.
 	LimitsOverlappingFaults = ClientLimits{
