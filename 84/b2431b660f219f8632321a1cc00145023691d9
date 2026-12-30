@@ -1,0 +1,26 @@
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_befea09f252d13 14
+test/chaos/framework/abrupt.go
+  s_00d6d1a4b466b8::t_533e96517e0040 288-291,293,297,299-306
+  s_00d6d1a4b466b8::t_e390f1b07a1280 12
+  s_00d6d1a4b466b8::t_11937a4cce3958 298
+  s_00d6d1a4b466b8::t_a468b3beb6332f 307
+docs/chaos-testing.md
+  s_00d6d1a4b466b8::t_595e76e0b6d17b 235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "84b2431b660f219f8632321a1cc00145023691d9",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
