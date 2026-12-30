@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 INDUSTRIA DE DISEÑO TEXTIL S.A. (INDITEX S.A.)
+# SPDX-License-Identifier: Apache-2.0
+
+suite: Availability wiring
+templates:
+  - redkey.yaml
+tests:
+  - it: renders no availability by default
+    asserts:
+      - notExists:
+          path: spec.availability
+  - it: passes the block through
+    set:
+      primaries: 3
+      replicasPerPrimary: 1
+      availability:
+        readiness: clusterAware
+        failoverOnShutdown: true
+    asserts:
+      - equal:
+          path: spec.availability
+          value:
+            readiness: clusterAware
+            failoverOnShutdown: true

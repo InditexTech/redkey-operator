@@ -66,6 +66,10 @@ spec:
   pdb:
     {{- toYaml .Values.pdb | nindent 4 }}
   {{- end }}
+  {{- if .Values.availability }}
+  availability:
+    {{- toYaml .Values.availability | nindent 4 }}
+  {{- end }}
   {{- /* Build the override block. redisPodLabels / redisPodAnnotations are applied
          ONLY to the Redis pods via the StatefulSet pod-template override. Because that
          override REPLACES (not merges) the pod labels/annotations, the global
