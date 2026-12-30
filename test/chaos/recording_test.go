@@ -66,8 +66,9 @@ func finishRecording(namespace string) {
 	finishRecordingKeeping(namespace, CurrentSpecReport().Failed())
 }
 
-// finishRecordingKeeping is finishRecording for a spec that keep says whether it failed: the end-of-spec invariants
-// fail it only after its namespace is cleaned up.
+// finishRecordingKeeping is finishRecording for a spec that keep says whether to keep: the end-of-spec invariants
+// fail a spec only after its namespace is cleaned up, and one that passed is kept when Robin gave up slots in a
+// cluster with replicas.
 func finishRecordingKeeping(namespace string, keep bool) {
 	recordingsMu.Lock()
 	rec := recordings[namespace]

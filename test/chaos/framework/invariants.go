@@ -166,10 +166,16 @@ func (a Anomaly) String() string {
 	return fmt.Sprintf("ANOMALY %s %s x%d: %s", a.Source, a.Kind, a.Count, a.Msg)
 }
 
+// SlotsGivenUpMessage is the WARN with which Robin forgets a dead primary that owns slots because no replica of it
+// can take them over. In a cluster with replicas it can mean that data was lost (redkey-operator#301).
+const SlotsGivenUpMessage = "Giving up the slots of a dead primary: no replica of it can take them over"
+
 // RecordingScan is what the recorded logs of a namespace show.
 type RecordingScan struct {
 	// RobinErrors are the ERROR lines of Robin that the allowlist does not accept.
 	RobinErrors []RobinLogLine
+	// SlotsGivenUp are the SlotsGivenUpMessage lines of Robin.
+	SlotsGivenUp []RobinLogLine
 	// RedisCrashes are the crash reports of Redis, injected or not.
 	RedisCrashes []RedisCrash
 	// Anomalies are the WARN and ERROR lines of Robin and the crash reports of Redis, counted per kind.
@@ -261,6 +267,9 @@ func (s *RecordingScan) readRobin(r io.Reader, counts map[[3]string]int) error {
 		}
 		switch l.Level {
 		case "WARN":
+			if l.Msg == SlotsGivenUpMessage {
+				s.SlotsGivenUp = append(s.SlotsGivenUp, l)
+			}
 			counts[[3]string{RobinContainer, "WARN", NormalizeAnomaly(l.Msg)}]++
 		case AnomalyError:
 			kind := AnomalyError

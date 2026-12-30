@@ -436,6 +436,13 @@ jobs:
               grep -a 'INVARIANTS WARNING' "${log}" | head -n 30 || true
               echo '```'
             fi
+            if grep -aqE '^\s*SLOTS GIVEN UP ' "${log}"; then
+              echo
+              echo "**Robin gave up slots in a cluster with replicas** (the recordings are in the artifacts):"
+              echo '```'
+              grep -aE '^\s*SLOTS GIVEN UP ' "${log}" | head -n 30 || true
+              echo '```'
+            fi
             if grep -aq 'DRAIN second eviction' "${log}"; then
               echo
               echo "Node drains:"
@@ -475,6 +482,16 @@ jobs:
         path: redkey-operator/chaos-artifacts
         retention-days: 14
         if-no-files-found: warn
+
+    # A green job keeps only the recordings of the specs in which Robin gave up slots (SLOTS GIVEN UP).
+    - name: Upload the kept recordings
+      if: success()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: chaos-${{ matrix.name }}-${{ github.run_id }}-recordings
+        path: redkey-operator/chaos-artifacts/recordings
+        retention-days: 14
+        if-no-files-found: ignore
 
     - name: Delete Kind cluster
       if: always()

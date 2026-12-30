@@ -87,6 +87,21 @@ func TestScanRecordingFindsTheErrorsOfRobinThatTheAllowlistDoesNotAccept(t *test
 	}
 }
 
+func TestScanRecordingFindsTheSlotsThatRobinGaveUp(t *testing.T) {
+	line := `time=2026-12-19T14:45:31Z level=WARN msg="` + SlotsGivenUpMessage + `" nodeID=abc slots=0-5460`
+	scan, err := ScanRecording(writeRecording(t, map[string][]string{
+		"redis-cluster-robin-6f66_1a2b3c4d_robin_r0.log": {
+			`time=2026-12-19T14:45:30Z level=WARN msg="Failed to forget node from peer"`, line,
+		},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.SlotsGivenUp) != 1 || scan.SlotsGivenUp[0].Raw != line {
+		t.Errorf("got %+v, want the line that gives up the slots", scan.SlotsGivenUp)
+	}
+}
+
 func TestScanRecordingTellsTheInjectedCrashesOfRedisFromTheOthers(t *testing.T) {
 	report := func(cmd string) []string {
 		return []string{
