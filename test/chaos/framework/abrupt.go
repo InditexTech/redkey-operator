@@ -181,6 +181,23 @@ func WaitRedisRestarted(
 	return last, nil
 }
 
+// WaitRedisRestartCount waits until the kubelet has restarted the Redis container of a pod more times than before. It
+// does not wait for the pod to be Ready again, as WaitRedisRestarted does: that takes the readiness probe several
+// seconds, in which Robin, which only waits for the pod to be up, can go on with the operation (redkey-operator#304).
+func WaitRedisRestartCount(
+	ctx context.Context, clientset kubernetes.Interface, namespace, pod string, before int32, timeout time.Duration,
+) error {
+	err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, timeout, true, func(ctx context.Context) (bool, error) {
+		restarts, err := RedisRestarts(ctx, clientset, namespace, pod)
+		return err == nil && restarts > before, nil
+	})
+	if err != nil {
+		return fmt.Errorf("the redis container of %s was not restarted within %s (restarts before: %d): %w",
+			pod, timeout, before, err)
+	}
+	return nil
+}
+
 // abruptReply returns an error when the output of a redis-cli command shows that Redis refused it. A
 // command that kills the server leaves no reply, and its exec ends with an error, which is expected.
 func abruptReply(command, pod, stdout, stderr string) error {

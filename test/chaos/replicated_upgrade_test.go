@@ -145,8 +145,9 @@ func upgradeWithNewPrimaryCrashes(fxp **replicatedFixture, prefix string, replic
 		Expect(err).NotTo(HaveOccurred())
 		fx.markFault()
 		Expect(framework.CrashRedisWhenPromoted(ctx, fx.ns(), pod, framework.AOFRewriteKeyDelay)).To(Succeed())
-		_, err = framework.WaitRedisRestarted(ctx, k8sClientset, fx.ns(), pod, restarts, podReplaceBudget)
-		Expect(err).NotTo(HaveOccurred(), "%s did not crash after the failover of the step %s", pod, step)
+		// Not until it is Ready: the next failover can come before that, and its crash has to be armed first.
+		Expect(framework.WaitRedisRestartCount(ctx, k8sClientset, fx.ns(), pod, restarts, podReplaceBudget)).
+			To(Succeed(), "%s did not crash after the failover of the step %s", pod, step)
 		crashed = append(crashed, pod)
 		GinkgoWriter.Printf("CRASH %s: the new primary of the step %s crashed right after its failover\n", pod, step)
 		return len(crashed) == failovers
