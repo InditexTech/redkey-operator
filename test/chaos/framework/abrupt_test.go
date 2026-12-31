@@ -179,6 +179,19 @@ func TestWaitRedisRestarted(t *testing.T) {
 	})
 }
 
+func TestWaitRedisRestartCount(t *testing.T) {
+	pod := redisPod(2, nil)
+	pod.Status.ContainerStatuses[0].Ready = false
+	cs := fake.NewSimpleClientset(pod)
+
+	if err := WaitRedisRestartCount(context.Background(), cs, "ns", "redis-cluster-0", 1, 5*time.Second); err != nil {
+		t.Errorf("a restarted container that is not Ready yet must be accepted: %v", err)
+	}
+	if err := WaitRedisRestartCount(context.Background(), cs, "ns", "redis-cluster-0", 2, time.Second); err == nil {
+		t.Error("the restart count did not change: it must time out")
+	}
+}
+
 func TestPartitionShown(t *testing.T) {
 	const victim, peerA, peerB = "victim-id", "peer-a", "peer-b"
 	view := func(entries ...e2e.ClusterNode) []e2e.ClusterNode { return entries }
