@@ -6,14 +6,19 @@ package framework
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
 )
@@ -190,6 +195,61 @@ func TestWaitRedisRestartCount(t *testing.T) {
 	if err := WaitRedisRestartCount(context.Background(), cs, "ns", "redis-cluster-0", 2, time.Second); err == nil {
 		t.Error("the restart count did not change: it must time out")
 	}
+}
+
+func TestAddEphemeralContainer(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, "redis-cluster-0", errors.New("modified"))
+	// run adds a container to a pod whose first update is refused; refused is called then, with the pod in the cluster.
+	run := func(t *testing.T, refusal error, refused func(cs *fake.Clientset)) (*corev1.Pod, error) {
+		t.Helper()
+		pod := redisPod(0, nil)
+		pod.UID = "first"
+		cs := fake.NewSimpleClientset(pod)
+		once := false
+		cs.PrependReactor("update", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if once {
+				return false, nil, nil
+			}
+			once = true
+			if refused != nil {
+				refused(cs)
+			}
+			return true, nil, refusal
+		})
+		err := addEphemeralContainer(context.Background(), cs, "ns", "redis-cluster-0", corev1.EphemeralContainer{
+			EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "partition"},
+		})
+		got, getErr := cs.CoreV1().Pods("ns").Get(context.Background(), "redis-cluster-0", metav1.GetOptions{})
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		return got, err
+	}
+
+	t.Run("tries again when the pod changed", func(t *testing.T) {
+		pod, err := run(t, conflict, nil)
+		if err != nil || len(pod.Spec.EphemeralContainers) != 1 {
+			t.Fatalf("got %v with %d containers, want the container added", err, len(pod.Spec.EphemeralContainers))
+		}
+	})
+	t.Run("leaves the pod that replaced it alone", func(t *testing.T) {
+		pod, err := run(t, conflict, func(cs *fake.Clientset) {
+			replacement := redisPod(0, nil)
+			replacement.UID = "second"
+			if err := cs.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), replacement, "ns"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !errors.Is(err, ErrPodReplaced) || len(pod.Spec.EphemeralContainers) != 0 {
+			t.Fatalf("got %v with %d containers, want ErrPodReplaced", err, len(pod.Spec.EphemeralContainers))
+		}
+	})
+	t.Run("does not try again after another error", func(t *testing.T) {
+		refusal := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "redis-cluster-0", errors.New("no"))
+		if _, err := run(t, refusal, nil); !apierrors.IsForbidden(err) {
+			t.Fatalf("got %v, want the error of the update", err)
+		}
+	})
 }
 
 func TestPartitionShown(t *testing.T) {
