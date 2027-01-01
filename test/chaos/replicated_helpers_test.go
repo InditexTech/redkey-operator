@@ -1006,6 +1006,9 @@ func (fx *replicatedFixture) partition(pod string) *framework.PartitionHandle {
 	since := time.Now()
 	h, err := framework.PartitionPod(ctx, k8sClientset, fx.ns(), pod, framework.GetK6Image(), peers,
 		fx.partitionDuration())
+	if fx.skipVanishedVictims && (errors.Is(err, framework.ErrPodReplaced) || apierrors.IsNotFound(err)) {
+		return nil
+	}
 	Expect(err).NotTo(HaveOccurred(), "partitioning %s", pod)
 
 	fx.partitions++

@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 )
 
@@ -54,19 +55,28 @@ func DeleteOperatorPods(ctx context.Context, clientset kubernetes.Interface, nam
 	return nil
 }
 
+// setDeploymentReplicas sets the replicas of a Deployment, and tries again when it changed after it was read.
+func setDeploymentReplicas(
+	ctx context.Context, clientset kubernetes.Interface, namespace, name string, replicas int32,
+) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		dep, err := clientset.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		dep.Spec.Replicas = ptr.To(replicas)
+		_, err = clientset.AppsV1().Deployments(namespace).Update(ctx, dep, metav1.UpdateOptions{})
+		return err
+	})
+}
+
 func scaleDeploymentNative(
 	ctx context.Context,
 	clientset kubernetes.Interface,
 	namespace, name string,
 	replicas int32,
 ) error {
-	dep, err := clientset.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to get deployment %s: %w", name, err)
-	}
-
-	dep.Spec.Replicas = ptr.To(replicas)
-	if _, err := clientset.AppsV1().Deployments(namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+	if err := setDeploymentReplicas(ctx, clientset, namespace, name, replicas); err != nil {
 		return fmt.Errorf("failed to scale deployment %s: %w", name, err)
 	}
 

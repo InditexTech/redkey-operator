@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/utils/ptr"
 )
 
 const robinScaleTimeout = 2 * time.Minute
@@ -101,16 +100,10 @@ func scaleRobinDeploymentNative(
 ) error {
 	robinDepName := clusterName + "-robin"
 
-	dep, err := clientset.AppsV1().Deployments(namespace).Get(ctx, robinDepName, metav1.GetOptions{})
-	if err != nil {
+	if err := setDeploymentReplicas(ctx, clientset, namespace, robinDepName, replicas); err != nil {
 		if errors.IsNotFound(err) && replicas == 0 {
 			return nil
 		}
-		return fmt.Errorf("failed to get robin deployment %s: %w", robinDepName, err)
-	}
-
-	dep.Spec.Replicas = ptr.To(replicas)
-	if _, err := clientset.AppsV1().Deployments(namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("failed to scale robin deployment %s: %w", robinDepName, err)
 	}
 

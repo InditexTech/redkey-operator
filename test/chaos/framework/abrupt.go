@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 
 	e2e "github.com/inditextech/redkey-operator/test/e2e/framework"
@@ -55,6 +56,9 @@ const HangDuration = 10 * time.Minute
 // ErrPartitionUnsupported means a partition could not be applied: the node does not allow the
 // capabilities the fault needs, or the image does not have iptables.
 var ErrPartitionUnsupported = errors.New("a network partition cannot be applied to the pods")
+
+// ErrPodReplaced is returned when the pod that a fault was for was recreated before the fault could be applied.
+var ErrPodReplaced = errors.New("the pod was replaced")
 
 const (
 	// RedisContainer is the name of the Redis container of the pods of a Redkey.
@@ -502,6 +506,30 @@ func NodeMarkedFailing(
 	return false
 }
 
+// addEphemeralContainer adds an ephemeral container to a pod. It tries again when the pod changed after it was read,
+// which the kubelet does at any time with its status, and returns ErrPodReplaced when it is another pod by then.
+func addEphemeralContainer(
+	ctx context.Context, clientset kubernetes.Interface, namespace, pod string, container corev1.EphemeralContainer,
+) error {
+	pods := clientset.CoreV1().Pods(namespace)
+	var uid types.UID
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		p, err := pods.Get(ctx, pod, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if uid == "" {
+			uid = p.UID
+		}
+		if p.UID != uid {
+			return ErrPodReplaced
+		}
+		p.Spec.EphemeralContainers = append(p.Spec.EphemeralContainers, container)
+		_, err = pods.UpdateEphemeralContainers(ctx, pod, p, metav1.UpdateOptions{})
+		return err
+	})
+}
+
 // PartitionPod cuts a pod off from the peers for the duration, from an ephemeral container of the
 // given image (it needs iptables) that shares the network namespace of the pod and has NET_ADMIN.
 // It returns once the traffic is being dropped. The ephemeral container lifts the partition by
@@ -517,12 +545,8 @@ func PartitionPod(
 	if err != nil {
 		return nil, err
 	}
-	p, err := clientset.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("getting pod %s: %w", pod, err)
-	}
 	name := fmt.Sprintf("partition-%x", time.Now().UnixNano()&0xffffff)
-	p.Spec.EphemeralContainers = append(p.Spec.EphemeralContainers, corev1.EphemeralContainer{
+	if err := addEphemeralContainer(ctx, clientset, namespace, pod, corev1.EphemeralContainer{
 		EphemeralContainerCommon: corev1.EphemeralContainerCommon{
 			Name:            name,
 			Image:           image,
@@ -533,9 +557,7 @@ func PartitionPod(
 				Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN", "NET_RAW"}},
 			},
 		},
-	})
-	pods := clientset.CoreV1().Pods(namespace)
-	if _, err := pods.UpdateEphemeralContainers(ctx, pod, p, metav1.UpdateOptions{}); err != nil {
+	}); err != nil {
 		return nil, fmt.Errorf("adding the ephemeral container to %s: %w", pod, err)
 	}
 
