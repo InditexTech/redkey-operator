@@ -1,0 +1,47 @@
+AGENTS.md
+  s_00d6d1a4b466b8::t_4df3a0edee28dc 269
+CHANGELOG.md
+  s_00d6d1a4b466b8::t_4bc4a505b418b6 75
+docs/architecture.md
+  s_00d6d1a4b466b8::t_6c60ca998c8a15 232-233,453-454
+docs/developer-guide/development-guide.md
+  s_00d6d1a4b466b8::t_0e2b4e1cf6ba89 457
+docs/observability.md
+  s_00d6d1a4b466b8::t_e31efed0a52314 309
+docs/operator-guide/upgrade.md
+  s_00d6d1a4b466b8::t_86368fe5544150 178-182
+docs/redkey-cluster-status.md
+  s_00d6d1a4b466b8::t_3eb9a419e3350f 161
+internal/controller/redkey_config.go
+  s_00d6d1a4b466b8::t_14d7c7becab437 210-217,252-254,257-260,325-326,404-415
+internal/controller/redkey_controller.go
+  s_00d6d1a4b466b8::t_0cd227fb4456ad 146-155,188,204-208
+internal/controller/redkey_robin_rollout.go
+  s_00d6d1a4b466b8::t_11ea2f33218264 1-95
+internal/controller/redkey_robin_rollout_test.go
+  s_00d6d1a4b466b8::t_8b8449fd3d723d 1-102
+internal/controller/redkey_scale_zero.go
+  s_00d6d1a4b466b8::t_f52eaad50e4577 73-77
+test/e2e/robin_changes_test.go
+  s_00d6d1a4b466b8::t_a4b8776c9d6178 20,23,201-316
+test/integration/helpers_test.go
+  s_00d6d1a4b466b8::t_61dc712971ff77 101
+test/integration/robin_rollout_test.go
+  s_00d6d1a4b466b8::t_fd5fa6e56a233f 1-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "c37667e97b0dffd55c78fa2cd77cac1f8caff21e",
+  "prompts": {},
+  "sessions": {
+    "s_00d6d1a4b466b8": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "b8d45dd9-e1e2-4b1f-9def-70fb5376eeba",
+        "model": "unknown"
+      },
+      "human_author": "Alberto Martínez Pérez <albertompe@ext.inditex.com>"
+    }
+  }
+}
