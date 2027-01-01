@@ -67,6 +67,7 @@ const (
 	partitionApplied      = "PARTITION APPLIED"
 	partitionLifted       = "PARTITION LIFTED"
 	partitionApplyTimeout = 90 * time.Second
+	clusterBusPort        = 16379
 	// oomValueSize is the size of the values DEBUG POPULATE writes to fill the memory of a node.
 	oomValueSize = 1024
 )
@@ -385,7 +386,8 @@ func RedisPeerIPs(
 }
 
 // partitionScript is the shell script of the ephemeral container that partitions a pod: it drops all
-// the traffic between the pod and the peers, waits and lifts it. The rules live in the network
+// the traffic between the pod and the peers, and the one of the cluster bus with any address, which cuts it off from
+// the pods created meanwhile too, waits and lifts it. The rules live in the network
 // namespace of the pod and are lifted on any exit of the script, so a spec that dies does not leave
 // the pod cut off, and they vanish with the pod anyway. The peers are IPs read from the pod status.
 func partitionScript(peers []string, duration time.Duration) (string, error) {
@@ -397,22 +399,27 @@ func partitionScript(peers []string, duration time.Duration) (string, error) {
 	return fmt.Sprintf(`ipt=iptables
 $ipt -S >/dev/null 2>&1 || ipt=iptables-legacy
 peers="%s"
-lift() {
+rules() {
   for ip in $peers; do
-    $ipt -D INPUT -s $ip -j DROP 2>/dev/null
-    $ipt -D OUTPUT -d $ip -j DROP 2>/dev/null
+    $ipt $1 INPUT -s $ip -j DROP && $ipt $1 OUTPUT -d $ip -j DROP || return 1
+  done
+  for chain in INPUT OUTPUT; do
+    for port in --dport --sport; do
+      $ipt $1 $chain -p tcp $port %d -j DROP || return 1
+    done
   done
 }
+lift() {
+  rules -D 2>/dev/null
+}
 trap lift EXIT
-for ip in $peers; do
-  $ipt -I INPUT -s $ip -j DROP && $ipt -I OUTPUT -d $ip -j DROP || exit 1
-done
+rules -I || exit 1
 echo %s
 sleep %d
 lift
 trap - EXIT
 echo %s
-`, strings.Join(peers, " "), partitionApplied, int(duration.Seconds()), partitionLifted), nil
+`, strings.Join(peers, " "), clusterBusPort, partitionApplied, int(duration.Seconds()), partitionLifted), nil
 }
 
 // PartitionHandle is a partition in progress on a pod.
