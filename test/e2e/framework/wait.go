@@ -191,64 +191,50 @@ func WaitForClusterReady(
 	return WaitForClusterPhase(ctx, c, key, redkeyv1beta1.PhaseReady, timeout)
 }
 
-// WaitForActiveConfigApplied waits until the active (highest-sequence) config reaches "Applied".
+// clusterGenerationAnnotation has the generation of the Redkey that a RedkeyConfig carries.
+const clusterGenerationAnnotation = "redkey.inditex.dev/cluster-generation"
+
+// WaitForActiveConfigApplied waits until the config of the current generation of the cluster is "Applied", and returns
+// it. Right after a change of the spec the latest config is still the previous one, which is Applied (#313).
 func WaitForActiveConfigApplied(
 	ctx context.Context,
 	c client.Client,
 	clusterName, namespace string,
 	timeout time.Duration,
 ) (*redkeyv1beta1.RedkeyConfig, error) {
-	var lastPhase string
-	var lastConfigName string
+	var active *redkeyv1beta1.RedkeyConfig
+	last := "no config found"
 
 	err := wait.PollUntilContextTimeout(ctx, DefaultPollInterval, timeout, true,
 		func(ctx context.Context) (bool, error) {
-			configs := &redkeyv1beta1.RedkeyConfigList{}
-			if err := c.List(ctx, configs, client.InNamespace(namespace),
-				client.MatchingLabels{"redkey.inditex.dev/cluster": clusterName}); err != nil {
+			cluster := &redkeyv1beta1.Redkey{}
+			if err := c.Get(ctx, types.NamespacedName{Name: clusterName, Namespace: namespace}, cluster); err != nil {
 				return false, nil
 			}
-			if len(configs.Items) == 0 {
+			configs, err := ListConfigs(ctx, c, clusterName, namespace)
+			if err != nil || len(configs) == 0 {
 				return false, nil
 			}
-
-			// Find highest-sequence config
-			var active *redkeyv1beta1.RedkeyConfig
-			maxSeq := -1
-			for i := range configs.Items {
-				if configs.Items[i].Spec.Sequence > maxSeq {
-					maxSeq = configs.Items[i].Spec.Sequence
-					active = &configs.Items[i]
-				}
-			}
-			if active == nil {
-				return false, nil
-			}
-
-			lastConfigName = active.Name
-			lastPhase = active.Status.ConfigPhase
-			return lastPhase == redkeyv1beta1.ConfigPhaseApplied, nil
+			active = &configs[len(configs)-1]
+			last = fmt.Sprintf("config %q of generation %q, phase %q, and the cluster is at generation %d",
+				active.Name, active.Annotations[clusterGenerationAnnotation], active.Status.ConfigPhase, cluster.Generation)
+			return carriesGeneration(active, cluster) && active.Status.ConfigPhase == redkeyv1beta1.ConfigPhaseApplied, nil
 		})
 	if err != nil {
-		return nil, fmt.Errorf("timed out waiting for active config %q phase Applied (last: %q): %w",
-			lastConfigName, lastPhase, err)
-	}
-
-	// Return the final config
-	configs := &redkeyv1beta1.RedkeyConfigList{}
-	if err := c.List(ctx, configs, client.InNamespace(namespace),
-		client.MatchingLabels{"redkey.inditex.dev/cluster": clusterName}); err != nil {
-		return nil, err
-	}
-	var active *redkeyv1beta1.RedkeyConfig
-	maxSeq := -1
-	for i := range configs.Items {
-		if configs.Items[i].Spec.Sequence > maxSeq {
-			maxSeq = configs.Items[i].Spec.Sequence
-			active = &configs.Items[i]
-		}
+		return nil, fmt.Errorf("timed out waiting for the active config of %s to be Applied (last: %s): %w",
+			clusterName, last, err)
 	}
 	return active, nil
+}
+
+// carriesGeneration reports whether a config was created for the current generation of the cluster. One without the
+// annotation, created by an earlier operator, was when the operator has observed the generation.
+func carriesGeneration(config *redkeyv1beta1.RedkeyConfig, cluster *redkeyv1beta1.Redkey) bool {
+	generation, err := strconv.ParseInt(config.Annotations[clusterGenerationAnnotation], 10, 64)
+	if err != nil {
+		return cluster.Status.ObservedGeneration >= cluster.Generation
+	}
+	return generation >= cluster.Generation
 }
 
 // WaitForActiveConfigAppliedTopology waits until the active (highest-sequence) config both
