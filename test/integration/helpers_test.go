@@ -98,7 +98,7 @@ func setupThreeConfigs(ctx context.Context, clusterName, namespace string) []red
 }
 
 // setupAppliedReadyCluster creates a cluster, reconciles, sets its config to Applied+Ready, and reconciles again.
-func setupAppliedReadyCluster(ctx context.Context, clusterName, namespace string) redisv1.Redkey {
+func setupAppliedReadyCluster(ctx context.Context, clusterName, namespace string) redisv1.Redkey { //nolint:unparam
 	namespacedName := types.NamespacedName{Name: clusterName, Namespace: namespace}
 
 	cluster := newTestCluster(clusterName, namespace)

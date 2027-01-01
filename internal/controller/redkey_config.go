@@ -207,6 +207,14 @@ func (r *RedkeyReconciler) consumeConfigForceApply(ctx context.Context, cluster 
 // If there is only one config, it is used directly. If there are multiple, the one currently being applied
 // (InProgress) is used, since configs are processed sequentially and pending ones have not been started yet.
 func (r *RedkeyReconciler) aggregateStatus(ctx context.Context, cluster *redisv1.Redkey, configs []redisv1.RedkeyConfig) error {
+	return r.aggregateStatusWaiting(ctx, cluster, configs, "")
+}
+
+// aggregateStatusWaiting is aggregateStatus for a Redkey whose desired generation has no RedkeyConfig yet because of
+// what waiting says (see previousRobin), or whose configs are all created when it is empty.
+func (r *RedkeyReconciler) aggregateStatusWaiting(
+	ctx context.Context, cluster *redisv1.Redkey, configs []redisv1.RedkeyConfig, waiting string,
+) error {
 	if len(configs) == 0 {
 		return nil
 	}
@@ -241,9 +249,15 @@ func (r *RedkeyReconciler) aggregateStatus(ctx context.Context, cluster *redisv1
 		latest.Status.Substatus = activeConfig.Status.Substatus
 		latest.Status.Nodes = emptyNodesIfNil(activeConfig.Status.Nodes)
 		latest.Status.Conditions = aggregateConditions(latest.Status.Conditions, activeConfig, desired, observedGeneration)
+		if waiting != "" {
+			setWaitingConditions(&latest.Status.Conditions, waiting, observedGeneration)
+		}
 		latest.Status.Phase = computePhaseFromConditions(latest.Status.Conditions)
 		latest.Status.LastUpdatedAt = &now
-		latest.Status.ObservedGeneration = observedGeneration
+		// A generation that waits for its config is not observed yet: needsNewConfig would take it for one that has it.
+		if waiting == "" {
+			latest.Status.ObservedGeneration = observedGeneration
+		}
 
 		// Continuously track the last applied, non-zero topology for storage (non-ephemeral)
 		// clusters. This is deliberately updated on EVERY successful reconcile while the cluster is
@@ -308,6 +322,8 @@ const (
 	reasonScalingFromZero = "ScalingFromZero"
 	// reasonConfigNotCreated: no RedkeyConfig carries the desired generation yet.
 	reasonConfigNotCreated = "ConfigNotCreated"
+	// reasonWaitingForRobin: no RedkeyConfig carries the desired generation because a previous Robin is still running.
+	reasonWaitingForRobin = "WaitingForRobin"
 	// reasonConfigNotApplied: the RedkeyConfig that carries the desired generation has not been started.
 	reasonConfigNotApplied = "ConfigNotApplied"
 	// reasonReconciling: health is unknown because no settled health report is available.
@@ -383,6 +399,18 @@ func setLifecycleConditions(conditions *[]metav1.Condition, active, desired *red
 		Type: conditionConfigPending, Status: metav1.ConditionTrue, Reason: reason, Message: message, ObservedGeneration: generation,
 	})
 	setCondition(conditions, conditionError, conditionStatus(hasConfigError(active)), reasonStatusAggregated, generation)
+}
+
+// setWaitingConditions says why no RedkeyConfig carries the desired generation yet.
+func setWaitingConditions(conditions *[]metav1.Condition, waiting string, generation int64) {
+	message := fmt.Sprintf("The RedkeyConfig of generation %d is not created yet: %s", generation, waiting)
+	for condType, status := range map[string]metav1.ConditionStatus{
+		conditionReady: metav1.ConditionFalse, conditionConfigPending: metav1.ConditionTrue,
+	} {
+		meta.SetStatusCondition(conditions, metav1.Condition{
+			Type: condType, Status: status, Reason: reasonWaitingForRobin, Message: message, ObservedGeneration: generation,
+		})
+	}
 }
 
 // aggregateProgressingCondition mirrors Robin's Progressing condition from the config that is being applied onto the

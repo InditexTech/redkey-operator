@@ -266,7 +266,7 @@ The upgrade lifecycle is split between the operator and Robin. Understanding the
 
 1. **Trigger**: When any spec field that affects the Redis pod template changes — `image`, `version`, `redisConfig`, `resources`, `labels`, `annotations`, `override`, or `pdb` — the operator creates a new `RedkeyConfig` with the updated spec. Robin then recycles the pods (it compares `controller-revision-hash` against the StatefulSet `UpdateRevision`, so it is not limited to image changes). Topology fields (`primaries`, `replicasPerPrimary`) drive scaling instead, and `robin.*` changes are handled as a Robin hot-reload.
 2. **Config Checksum**: A SHA-256 checksum annotation (`redkey.inditex.dev/config-checksum`, 16 hex chars) is set on the pod template to ensure StatefulSet detects changes even when only `redisConfig` differs.
-3. **Robin Deployment**: The operator ensures a Robin Deployment exists per cluster that watches for config changes. The Robin image is specified via Helm values or the operator container environment.
+3. **Robin Deployment**: The operator ensures a Robin Deployment exists per cluster that watches for config changes. **A `RedkeyConfig` is never created while a Robin of a previous pod template runs** (`previousRobin`, #307), or that Robin takes it: it starts an upgrade that the new one cannot resume, or marks as `Applied` a field that it does not know. While it waits, `status.observedGeneration` must not advance: `needsNewConfig` falls back to it and would never create the config. Any new path that creates a config has to ask `previousRobin` first. The Robin image is specified via Helm values or the operator container environment.
 
 ### Robin Responsibilities (in `../redkey-robin`)
 

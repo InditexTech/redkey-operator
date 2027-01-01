@@ -454,7 +454,7 @@ Each test file has a Ginkgo label for selective execution:
 | `manager` | `manager_test.go` | Operator pod and metrics (Serial) |
 | `operator-resources` | `operator_resources_test.go` | Robin deployment/RBAC (Serial) |
 | `resilience` | `resilience_test.go` | Robin pod restart recovery |
-| `robin-changes` | `robin_changes_test.go` | Robin image and resources updates |
+| `robin-changes` | `robin_changes_test.go` | Robin image and resources updates, alone and together with a Redis image |
 | `superseding` | `superseding_test.go` | Config superseding behavior |
 | `validation` | `validation_test.go` | Webhook/admission validations |
 | `auth` | `auth_test.go` | Authentication scenarios (with and without replicas, password rotation) |

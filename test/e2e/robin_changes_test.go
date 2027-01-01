@@ -17,8 +17,10 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -194,6 +196,122 @@ var _ = Describe("Robin Deployment Changes", Ordered, Label("robin-changes"), fu
 			Expect(err).NotTo(HaveOccurred())
 			err = framework.VerifyClusterHealthy(clusterNs, podNames[0], 3)
 			Expect(err).NotTo(HaveOccurred())
+		})
+	})
+
+	// The configuration of a change belongs to the Robin of that change: the previous one can start an upgrade that the
+	// new one cannot go on with, or mark as applied a field that it does not know (redkey-operator#307).
+	Context("Robin and Redis change together", func() {
+		const (
+			clusterName = "robin-and-redis-change"
+			keys        = 1000
+		)
+		key := func() types.NamespacedName { return types.NamespacedName{Name: clusterName, Namespace: clusterNs} }
+
+		update := func(mutate func(*redkeyv1beta1.Redkey)) {
+			GinkgoHelper()
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				cluster := &redkeyv1beta1.Redkey{}
+				if err := k8sClient.Get(ctx, key(), cluster); err != nil {
+					return err
+				}
+				mutate(cluster)
+				return k8sClient.Update(ctx, cluster)
+			})).To(Succeed())
+		}
+		latestConfig := func() redkeyv1beta1.RedkeyConfig {
+			GinkgoHelper()
+			configs, err := framework.ListConfigs(ctx, k8sClient, clusterName, clusterNs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(configs).NotTo(BeEmpty())
+			return configs[len(configs)-1]
+		}
+		expectUpgraded := func(after int, image string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				config := latestConfig()
+				g.Expect(config.Spec.Sequence).To(Equal(after + 1))
+				g.Expect(config.Spec.Image).To(Equal(image))
+				g.Expect(config.Status.ConfigPhase).To(Equal(redkeyv1beta1.ConfigPhaseApplied))
+			}, framework.HealthTimeout, framework.DefaultPollInterval).Should(Succeed())
+			_, err := framework.WaitForClusterReady(ctx, k8sClient, key(), framework.HealthTimeout)
+			Expect(err).NotTo(HaveOccurred())
+			topology, err := framework.GetTopology(ctx, k8sClient, clusterNs, clusterName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(topology.Verify(3, 1)).To(Succeed(), "topology: %s", topology)
+			size := 0
+			for _, owner := range topology.SlotOwners() {
+				n, err := framework.GetDBSize(clusterNs, []string{owner.Pod})
+				Expect(err).NotTo(HaveOccurred())
+				size += n
+			}
+			Expect(size).To(Equal(keys), "the upgrade lost keys")
+		}
+
+		BeforeAll(func() {
+			opts := framework.DefaultClusterOptions(clusterName, clusterNs).WithReplicas(1)
+			_, err := framework.CreateRedkey(suiteCtx, k8sClient, opts)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = framework.WaitForClusterReady(suiteCtx, k8sClient, key(), framework.CreationTimeout)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(framework.InsertKeysBulk(clusterNs, clusterName+"-0", "rollout", keys)).To(Succeed())
+		})
+
+		AfterAll(func() {
+			_ = framework.DeleteRedkey(suiteCtx, k8sClient, clusterName, clusterNs)
+		})
+
+		It("should not give the change to the previous Robin while the new one cannot start", func() {
+			before := latestConfig().Spec.Sequence
+			robinUID := getRobinPodUID(ctx, clusterNs, clusterName)
+
+			By("changing the Redis image and the Robin image to one that does not exist")
+			update(func(c *redkeyv1beta1.Redkey) {
+				c.Spec.Image, c.Spec.Robin.Image = getRedisUpgradeImage(), framework.GetRobinImage()+"-does-not-exist"
+			})
+			Eventually(func(g Gomega) {
+				cluster := &redkeyv1beta1.Redkey{}
+				g.Expect(k8sClient.Get(ctx, key(), cluster)).To(Succeed())
+				pending := meta.FindStatusCondition(cluster.Status.Conditions, "ConfigPending")
+				g.Expect(pending).NotTo(BeNil())
+				g.Expect(pending.Reason).To(Equal("WaitingForRobin"))
+				g.Expect(pending.Message).To(MatchRegexp("does not start: (ErrImagePull|ImagePullBackOff)"))
+				g.Expect(cluster.Status.Phase).NotTo(Equal(redkeyv1beta1.PhaseReady))
+			}, 2*time.Minute, time.Second).Should(Succeed())
+
+			By("checking that the previous Robin stays and that nothing is created for it")
+			Consistently(func(g Gomega) {
+				g.Expect(latestConfig().Spec.Sequence).To(Equal(before))
+				g.Expect(getRobinPodUID(ctx, clusterNs, clusterName)).To(Equal(robinUID))
+			}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+			By("correcting the Robin image")
+			update(func(c *redkeyv1beta1.Redkey) { c.Spec.Robin.Image = framework.GetRobinImage() })
+			expectUpgraded(before, getRedisUpgradeImage())
+		})
+
+		It("should give the change to the new Robin once the previous one is gone", func() {
+			before := latestConfig().Spec.Sequence
+			robinUID := getRobinPodUID(ctx, clusterNs, clusterName)
+
+			By("changing the Redis image and the pod of Robin")
+			update(func(c *redkeyv1beta1.Redkey) {
+				c.Spec.Image = framework.GetRedisImage()
+				c.Spec.Robin.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("200Mi")
+			})
+			Eventually(func() int { return latestConfig().Spec.Sequence }, 2*time.Minute, 200*time.Millisecond).
+				Should(Equal(before + 1))
+			pods := &corev1.PodList{}
+			Expect(k8sClient.List(ctx, pods, client.InNamespace(clusterNs), client.MatchingLabels{
+				"redkey.inditex.dev/cluster": clusterName, "redkey.inditex.dev/component": "robin",
+			})).To(Succeed())
+			for _, pod := range pods.Items {
+				if string(pod.UID) == robinUID {
+					Expect(pod.Status.Phase).To(BeElementOf(corev1.PodSucceeded, corev1.PodFailed),
+						"the previous Robin still runs when the config is created")
+				}
+			}
+			expectUpgraded(before, framework.GetRedisImage())
 		})
 	})
 })

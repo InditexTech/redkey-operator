@@ -70,6 +70,11 @@ func (r *RedkeyReconciler) reconcileScaleToZero(ctx context.Context, cluster *re
 		if err := r.ensureRobinDeployment(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if waiting, err := r.previousRobin(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		} else if waiting != "" {
+			return ctrl.Result{RequeueAfter: robinRolloutPoll}, r.aggregateStatusWaiting(ctx, cluster, configs, waiting)
+		}
 		if err := r.createNewConfig(ctx, cluster, latestConfig); err != nil {
 			return ctrl.Result{}, err
 		}

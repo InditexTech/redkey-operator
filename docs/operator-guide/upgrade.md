@@ -175,6 +175,11 @@ resume an upgrade started by Robin 0.2.x (substatus `DrainingNode`, `MovingLastS
 `RollingUpdate` without an upgrade record): it stops without touching the cluster and logs that
 the previous Robin image must finish it first.
 
+**`robin.image` and the Redis image can change in the same update**, with any other field: the Operator replaces Robin
+first and gives the change to the new one. If the new Robin does not start, for instance because its image does not
+exist, the change waits and the cluster keeps running with the previous Robin. The `ConfigPending` condition says so
+(reason `WaitingForRobin`), and correcting `robin.image` ends the wait.
+
 ## An upgrade that cannot start
 
 Robin applies the `RedkeyConfig`s one at a time, and a configuration that is `InProgress` holds back the ones behind it,
