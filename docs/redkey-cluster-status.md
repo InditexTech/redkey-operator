@@ -158,6 +158,7 @@ Their reason tells where the value comes from:
 | `ScaledToZero` | The scale to zero has completed: `Ready=True`, `ConfigPending=False`, `Error=False`, `Progressing=True`, and every health condition `Unknown` |
 | `ScalingFromZero` | A scale-up from zero has been observed and its `RedkeyConfig` is not aggregated yet: `Ready=False`, `ConfigPending=True`, `Error=False`, `Progressing=True`, health `Unknown/Reconciling` |
 | `ConfigNotCreated` | No `RedkeyConfig` carries the desired generation yet (the Operator has not created it, or has not seen it): `Ready=False`, `ConfigPending=True` |
+| `WaitingForRobin` | No `RedkeyConfig` carries the desired generation because the change also replaces the Robin pod, and the previous Robin is still running: `Ready=False`, `ConfigPending=True`. The message says why, for instance that the image of the new Robin cannot be pulled. The cluster keeps running the previous configuration, and the `observedGeneration` of the status does not advance |
 | `ConfigNotApplied` | The `RedkeyConfig` that carries the desired generation exists but Robin has not started it, while the cluster still runs the one applied before: `Ready=False`, `ConfigPending=True`. `Error` keeps following the config that runs |
 
 `Ready=True` with reason `ScaledToZero` is the only reliable signal that a Redkey is intentionally

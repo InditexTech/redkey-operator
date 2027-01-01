@@ -143,8 +143,16 @@ func (r *RedkeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		highestSeq = &configs[len(configs)-1]
 	}
 
-	// If no configs exist, or generation changed, create a new config
-	if len(configs) == 0 || needsNewConfig(&cluster, highestSeq) {
+	// If no configs exist, or generation changed, create a new config, once no previous Robin can take it
+	newConfig := len(configs) == 0 || needsNewConfig(&cluster, highestSeq)
+	waiting := ""
+	if newConfig {
+		if waiting, err = r.previousRobin(ctx, &cluster); err != nil {
+			redkeyReconcileStageErrors.WithLabelValues("previous_robin").Inc()
+			return ctrl.Result{}, err
+		}
+	}
+	if newConfig && waiting == "" {
 		if err := r.createNewConfig(ctx, &cluster, highestSeq); err != nil {
 			log.Error(err, "Failed to create new RedkeyConfig")
 			redkeyReconcileStageErrors.WithLabelValues("create_new_config").Inc()
@@ -177,7 +185,7 @@ func (r *RedkeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 
 		// Aggregate status from highest-sequence config into Redkey status
-		if err := r.aggregateStatus(ctx, &cluster, configs); err != nil {
+		if err := r.aggregateStatusWaiting(ctx, &cluster, configs, waiting); err != nil {
 			log.Error(err, "Failed to aggregate status")
 			redkeyReconcileStageErrors.WithLabelValues("aggregate_status").Inc()
 			return ctrl.Result{}, err
@@ -192,6 +200,11 @@ func (r *RedkeyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		activeConfig = selectActiveConfig(configs)
 	}
 	recordRedkeyMetrics(&cluster, activeConfig)
+
+	if waiting != "" {
+		log.V(1).Info("Waiting to create the RedkeyConfig", "generation", cluster.Generation, "reason", waiting)
+		return ctrl.Result{RequeueAfter: robinRolloutPoll}, nil
+	}
 
 	// Periodic requeue as a safety net against bugs in the informer cache or missed events.
 	// The controller should be fully event-driven under normal operation, so this is just a fallback.

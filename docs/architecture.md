@@ -229,6 +229,8 @@ Rather than updating a single `RedkeyConfig` in-place, the Operator creates a **
 
 ### Naming and Ordering
 
+When a change also replaces the Robin pod (its image, its resources or its template), the Operator creates the `RedkeyConfig` only once the previous Robin is gone (reason [`WaitingForRobin`](redkey-cluster-status.md#lifecycle-conditions-and-reasons)). Otherwise the previous Robin could take it: it may start an upgrade that the new one cannot go on with, or mark as applied a field that it does not know. Changes made during the wait become a single configuration, the last one.
+
 Each `RedkeyConfig` is named `<cluster-name>-<sequence>` (e.g. `mycluster-3`) and carries the counter in `spec.sequence`. All configs for the same cluster share the label `redkey.inditex.dev/cluster: <cluster-name>`, enabling efficient listing. The Operator tracks the current generation of the `Redkey` CR via an annotation (`redkey.inditex.dev/cluster-generation`) on each config to avoid creating duplicate configs for the same generation.
 
 ### Forced configurations
@@ -448,8 +450,8 @@ The Operator computes a simplified phase for `Redkey.status.phase` from the high
 | `configPhase: Applied`, any other status | `Configuring` | `False` |
 
 The highest-sequence config is the one that carries the desired generation. While the operator has not created it,
-or Robin has not started it, `Ready` is `False` and `ConfigPending` is `True` (reasons `ConfigNotCreated` and
-`ConfigNotApplied`) even though the cluster still runs the previous applied config; see
+or Robin has not started it, `Ready` is `False` and `ConfigPending` is `True` (reasons `ConfigNotCreated`,
+`WaitingForRobin` and `ConfigNotApplied`) even though the cluster still runs the previous applied config; see
 [Rollout readiness](redkey-cluster-status.md#lifecycle-conditions-and-reasons).
 
 > The [health conditions](redkey-cluster-status.md#cluster-health-conditions) (`Healthy`,
