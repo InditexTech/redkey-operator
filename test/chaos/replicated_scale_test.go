@@ -273,6 +273,49 @@ var _ = Describe("Chaos with replicas: scale-up 3 to 4 primaries (ephemeral, 1 r
 					fx.finish()
 				})
 		}
+
+		// The new primary could still talk to the one that was cut off, because its pod did not exist when the partition
+		// was applied: it got slots, did not vote the other one failed, and nobody took its shard over (#311).
+		It("fails over a primary that is cut off while the new pods start", Label("abrupt"), func() {
+			if !fx.partitionPossible() {
+				Skip("the pods cannot be partitioned in this cluster")
+			}
+			t := fx.topology()
+			owner := t.SlotOwners()[0]
+			shard := owner.SlotRange()
+			successor := linkedReplica(t, owner)
+			peers, err := framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, owner.Pod)
+			Expect(err).NotTo(HaveOccurred())
+
+			start := time.Now()
+			Expect(framework.ScaleCluster(ctx, k8sClient, fx.ns(), clusterName, 4)).To(Succeed())
+			fx.primaries = 4
+			fx.ranges = nil
+			By("waiting for the new pods")
+			Eventually(func() ([]string, error) {
+				return framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, owner.Pod)
+			}).WithTimeout(2 * time.Minute).WithPolling(100 * time.Millisecond).Should(HaveLen(len(peers) + 2))
+
+			By(fmt.Sprintf("cutting %s off by the addresses known before the scale-up; %s must take over", owner.Pod, successor))
+			fx.markFault()
+			h, err := framework.PartitionPod(ctx, k8sClientset, fx.ns(), owner.Pod, framework.GetK6Image(), peers,
+				fx.partitionDuration())
+			Expect(err).NotTo(HaveOccurred())
+			applied := time.Now()
+			Eventually(func() bool {
+				pod, found := fx.topology().Pod(successor)
+				return found && pod.IsSlotOwner()
+			}).WithTimeout(fx.partitionDuration()).WithPolling(500*time.Millisecond).Should(BeTrue(),
+				"no replica took the shard [%s] over while its primary was cut off", shard)
+			GinkgoWriter.Printf("PARTITION %s: %s took over %s after it was applied\n", owner.Pod, successor,
+				time.Since(applied).Round(time.Second))
+			Expect(h.Wait(ctx, fx.partitionDuration()+time.Minute)).To(Succeed())
+
+			fx.waitRecovered("a primary cut off while the new pods of a scale-up start")
+			fx.checkProbe("scale-up with a primary cut off", start, time.Now(),
+				abruptLimits(framework.AbruptPartition, true), 1)
+			fx.finish()
+		})
 	})
 
 // Changing the replicas per primary adds or removes pods without moving slots. Robin is restarted

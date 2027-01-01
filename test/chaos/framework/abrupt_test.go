@@ -104,6 +104,7 @@ func TestPartitionScript(t *testing.T) {
 	}
 	for _, want := range []string{
 		`peers="10.244.0.5 10.244.0.6"`,
+		"$port 16379",
 		"trap lift EXIT",
 		"sleep 20",
 		"iptables-legacy",
