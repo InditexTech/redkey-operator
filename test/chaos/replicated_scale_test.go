@@ -416,6 +416,72 @@ var _ = Describe("Chaos with replicas: replicas per primary 2 to 1 (ephemeral, 3
 
 		AfterEach(func() { fx.teardown() })
 
+		// The old primary still claims its slots while it is cut off, and Robin counted the shard twice: it took the new
+		// primary for a surplus one and drained it (redkey-robin#267, run 53180440617).
+		It("moves no slot while the former primary of a shard is cut off", Label("abrupt"), func() {
+			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-r21c-%d", GinkgoParallelProcess()),
+				framework.ReplicatedClusterOptions(clusterName, "", 3, 2, false))
+			if !fx.partitionPossible() {
+				Skip("the pods cannot be partitioned in this cluster")
+			}
+			fx.startLoad()
+			const survivors = 6 // 3 primaries with 1 replica each
+			survives := func(s e2e.RedisPodState) bool { return s.Ordinal < survivors }
+			t := fx.topology()
+			var owner e2e.RedisPodState
+			for _, o := range t.SlotOwners() {
+				if survives(o) && !slices.ContainsFunc(t.ReplicasOf(o.Myself.ID), survives) {
+					owner = o
+				}
+			}
+			Expect(owner.Pod).NotTo(BeEmpty(), "no shard has both replicas on removed ordinals: %s", t)
+			shard := owner.SlotRange()
+			baseline, err := framework.MigrationTasks(ctx, k8sClientset, fx.ns(), clusterName)
+			Expect(err).NotTo(HaveOccurred())
+			configs, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
+			Expect(err).NotTo(HaveOccurred())
+			peers, err := framework.RedisPeerIPs(ctx, k8sClientset, fx.ns(), clusterName, owner.Pod)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("stopping the operator and Robin")
+			Expect(framework.ScaleOperatorDown(ctx, k8sClientset, fx.ns())).To(Succeed())
+			Expect(framework.ScaleRobinDown(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
+
+			// Long enough for Robin to start and plan the scale-down while the node is still cut off.
+			const cutOff = 90 * time.Second
+			By(fmt.Sprintf("cutting %s, the primary of [%s], off for %s", owner.Pod, shard, cutOff))
+			fx.markFault()
+			h, err := framework.PartitionPod(ctx, k8sClientset, fx.ns(), owner.Pod, framework.GetK6Image(), peers, cutOff)
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func() bool {
+				return slices.ContainsFunc(fx.topology().SlotOwners(), func(o e2e.RedisPodState) bool {
+					return !survives(o) && o.SlotRange() == shard
+				})
+			}).WithTimeout(30*time.Second).WithPolling(500*time.Millisecond).Should(BeTrue(), "no replica took [%s] over", shard)
+
+			By("changing to one replica per primary, and starting the operator and Robin")
+			Expect(framework.UpdateRedkey(ctx, k8sClient, fx.ns(), clusterName, func(c *redkeyv1beta1.Redkey) {
+				c.Spec.ReplicasPerPrimary = 1
+			})).To(Succeed())
+			fx.replicas = 1
+			Expect(framework.ScaleOperatorUp(ctx, k8sClientset, fx.ns())).To(Succeed())
+			Eventually(func() (int, error) {
+				current, err := e2e.ListConfigs(ctx, k8sClient, clusterName, fx.ns())
+				return len(current), err
+			}).WithTimeout(time.Minute).WithPolling(time.Second).Should(BeNumerically(">", len(configs)),
+				"the operator created no configuration")
+			Expect(framework.ScaleRobinUp(ctx, k8sClientset, fx.ns(), clusterName)).To(Succeed())
+			Expect(h.Wait(ctx, cutOff+time.Minute)).To(Succeed())
+
+			fx.waitRecovered("replicas 2 to 1 with the former primary of a shard cut off")
+			tasks, err := framework.MigrationTasks(ctx, k8sClientset, fx.ns(), clusterName)
+			Expect(err).NotTo(HaveOccurred())
+			for _, task := range tasks {
+				Expect(baseline).To(ContainElement(HaveField("ID", task.ID)), "the change of replicas migrated slots")
+			}
+			fx.finish()
+		})
+
 		It("hands a shard with no surviving pod to a surviving empty pod without moving slots", func() {
 			fx = newReplicatedFixture(fmt.Sprintf("chaos-rep-r21-%d", GinkgoParallelProcess()),
 				framework.ReplicatedClusterOptions(clusterName, "", 3, 2, false))
