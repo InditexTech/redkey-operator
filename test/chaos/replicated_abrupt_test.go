@@ -22,7 +22,7 @@ import (
 //   - a crash (SIGSEGV): the kubelet restarts the container in the same pod, with the same IP; an
 //     ephemeral node comes back with a new node ID and no data, a persistent one reloads its AOF and
 //     nodes.conf;
-//   - a pod killed without grace (SIGKILL): the StatefulSet creates it again with a new IP;
+//   - a pod killed without grace: the StatefulSet creates it again with a new IP;
 //   - an OOM kill: the container exceeds its memory limit and the kernel kills it;
 //   - a network partition: the pod keeps running and serving clients, but the cluster cannot reach it
 //     until the partition is lifted.
