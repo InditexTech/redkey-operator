@@ -34,8 +34,8 @@ const (
 	// container in the same pod: same IP, and a node that lost its identity (ephemeral) or reloads
 	// its AOF and nodes.conf (persistent).
 	AbruptCrash AbruptKind = "crash"
-	// AbruptKill force-deletes the pod (grace period 0): the container gets a SIGKILL, with no time to
-	// flush anything, and the StatefulSet creates the pod again with a new IP.
+	// AbruptKill force-deletes the pod (grace period 0): Redis ends without handing its shard over (see KillPod), and
+	// the StatefulSet creates the pod again with a new IP.
 	AbruptKill AbruptKind = "kill"
 	// AbruptOOM makes the Redis container exceed its memory limit, so the kernel kills it, and the
 	// kubelet restarts it in the same pod.
@@ -307,19 +307,15 @@ func LivenessFailed(ctx context.Context, clientset kubernetes.Interface, namespa
 }
 
 // KillPod force-deletes a pod (grace period 0), so its container is killed without any chance to shut
-// down, and returns the UID the pod had so WaitPodReplaced can tell its replacement apart. The kubelet
-// runs a preStop hook even on a force delete, and the failover hook would hand the shard over before the
-// container dies, so the Redis of a pod with one is shut down first, which closes its connections as a
-// kill does and leaves the hook nothing to hand over.
+// down, and returns the UID the pod had so WaitPodReplaced can tell its replacement apart. When
+// endsRedisFirst requires it, Redis is shut down before, which closes its connections as a kill does.
 func KillPod(ctx context.Context, clientset kubernetes.Interface, namespace, pod string) (types.UID, error) {
 	p, err := clientset.CoreV1().Pods(namespace).Get(ctx, pod, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("getting pod %s before killing it: %w", pod, err)
 	}
 	uid := p.UID
-	if slices.ContainsFunc(p.Spec.Containers, func(c corev1.Container) bool {
-		return c.Name == RedisContainer && c.Lifecycle != nil && c.Lifecycle.PreStop != nil
-	}) {
+	if endsRedisFirst(p) {
 		// The exec ends with an error when the server is gone before it replies, which is expected.
 		const shutdown = "redis-cli shutdown nosave now force"
 		stdout, stderr, _ := e2e.ExecInPodContext(ctx, namespace, pod, RedisContainer, shutdown)
@@ -335,6 +331,17 @@ func KillPod(ctx context.Context, clientset kubernetes.Interface, namespace, pod
 		return "", fmt.Errorf("killing pod %s: %w", pod, err)
 	}
 	return uid, nil
+}
+
+// endsRedisFirst reports whether the Redis of a pod has to end before the pod is force-deleted:
+//   - with a preStop hook, which the kubelet runs even on a force delete: the failover hook would hand the shard over;
+//   - with a persistent volume: the delete removes the pod before its container has stopped, so its replacement could
+//     read the append-only file while the previous Redis still acknowledges writes, which would be lost
+//     (redkey-operator#317).
+func endsRedisFirst(p *corev1.Pod) bool {
+	return slices.ContainsFunc(p.Spec.Containers, func(c corev1.Container) bool {
+		return c.Name == RedisContainer && c.Lifecycle != nil && c.Lifecycle.PreStop != nil
+	}) || slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.PersistentVolumeClaim != nil })
 }
 
 // oomKeys returns how many values of oomValueSize bytes fill twice the memory limit.

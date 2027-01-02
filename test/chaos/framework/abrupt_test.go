@@ -198,6 +198,34 @@ func TestWaitRedisRestartCount(t *testing.T) {
 	}
 }
 
+func TestEndsRedisFirst(t *testing.T) {
+	hook := &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{}}}
+	redis := corev1.Container{Name: RedisContainer}
+	redisWithHook := corev1.Container{Name: RedisContainer, Lifecycle: hook}
+	empty := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+	claim := corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}
+	for name, tc := range map[string]struct {
+		container corev1.Container
+		volume    corev1.VolumeSource
+		want      bool
+	}{
+		"ephemeral without a hook":             {redis, empty, false},
+		"ephemeral with a hook":                {redisWithHook, empty, true},
+		"persistent without a hook":            {redis, claim, true},
+		"ephemeral with a hook of another one": {corev1.Container{Name: "sidecar", Lifecycle: hook}, empty, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := &corev1.Pod{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{tc.container},
+				Volumes:    []corev1.Volume{{Name: "config"}, {Name: "data", VolumeSource: tc.volume}},
+			}}
+			if got := endsRedisFirst(pod); got != tc.want {
+				t.Errorf("endsRedisFirst = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAddEphemeralContainer(t *testing.T) {
 	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, "redis-cluster-0", errors.New("modified"))
 	// run adds a container to a pod whose first update is refused; refused is called then, with the pod in the cluster.
